@@ -997,7 +997,7 @@ function newMapper(opts) { return new Mapper(opts || {}); }
       const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
       m.setHitOverride('客户名称', ORG, 0, '东溪嘉顺汽车零部件');
       const out = T.processText(ORG, m);
-      ok('只脱其中一段，其余保留', /^单位[A-Z][\u00b9\u00b2\u00b3]有限公司$/.test(out), out);
+      ok('只脱其中一段，其余保留', /^单位[A-Z]有限公司$/.test(out), out);
       // 映射表必须记下这串产出，否则还原反查不到
       const rows = m.toCSV().split('\r\n').slice(1).filter(Boolean).map(function (l) { return l.split(','); });
       ok('映射表含改写产出', rows.some(function (r) { return r[5] === out && r[4] === '东溪嘉源工程机械有限公司'; }) ||
@@ -1008,7 +1008,7 @@ function newMapper(opts) { return new Mapper(opts || {}); }
       const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
       m.setHitOverride('客户名称', ORG, 1, '东溪嘉顺汽车零部件');
       const out = T.processText(doc, m).split('\n');
-      ok('第2处只脱前半段', /^单位[A-Z][\u00b9\u00b2\u00b3]有限公司$/.test(out[1]), out[1]);
+      ok('第2处只脱前半段', /^单位[A-Z]有限公司$/.test(out[1]), out[1]);
       ok('第1处保持默认', /^单位[A-Z]$/.test(out[0]), out[0]);
       ok('第3处保持默认', /^单位[A-Z]$/.test(out[2]), out[2]);
       ok('第1处与第3处假名一致', out[0] === out[2], out[0] + '/' + out[2]);

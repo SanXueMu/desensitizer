@@ -340,46 +340,32 @@
      * 策略：从该类型的基础假名开始，逐个递增（单位A/单位B/…），跳过已被占用的。
      */
     _buildForHit(typeName, segment, original, hitIdx) {
-      // 位置级改写的假名 **完全独立于序号分配**：
-      //   ① 不能占 build() 的 A/B/C 序列（会把其他位置的默认假名挤歪）
-      //   ② 不能猜"这条原文本该叫什么"（猜不准就撞名，还原时张冠李戴）
-      // 做法：类型前缀 + 该原文的稳定短编码 + 位置序号。
-      // 例：客户名称「东溪宏源工程机械有限公司」第 1 处 → 单位#3f2a#1
-      // 稳定、唯一、可读，且不会与 单位A/单位B 撞。
-      // 用**该原文在文件里的出现顺序**做编号，而不是哈希：
-      // 用户看到的应该是 单位C¹、单位C² 这种一眼能懂的，而不是 单位#5be4#1。
-      const P = { 客户名称: '单位', 姓名: '客户', 省份: '省份', 地市: '地市', 地址: '地址' };
-      const prefix = P[typeName] || '脱敏值';
-      // 取该原文的整值假名做基础（如 单位C），已建 rec 时直接有；
-      // 没有就按该类型的已分配序号推算下一个字母。
-      let base = null;
-      const r0 = this.records.get(Mapper.key(typeName, original));
-      if (r0 && r0.masked) base = r0.masked;
-      if (!base) {
-        const n = (this.seq && this.seq[typeName]) || 0;
-        const a = (function (x) {
-          let t = '';
-          while (x > 0) { const m2 = (x - 1) % 26; t = String.fromCharCode(65 + m2) + t; x = Math.floor((x - 1) / 26); }
-          return t;
-        })(n + 1);
-        base = prefix + a;
-      }
-      const SUP = '\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079';
-      const mark = String(hitIdx + 1).split('').map(function (d) { return SUP[Number(d) - 1]; }).join('');
-      return base + mark;
+      // 位置级改写沿用**该值的统一假名**（如 单位C），不另起标记。
+      // 用户不需要区分哪一处：
+      //   - 脱敏后各处的假名与整值一致，看着统一；
+      //   - 还原靠映射表里"产出文本→原文"这条精确对应（hitPairs），
+      //     不依赖假名本身带序号。
+      // 若该值还没分配整值假名（本处是文件里唯一的出现），
+      // 就按该类型的下一个序号分配，并记住这个结果，后续整值路径复用。
+      const k = Mapper.key(typeName, original);
+      const rec0 = this.records.get(k);
+      if (rec0 && rec0.masked) return rec0.masked;
+      // 尚未分配：占一个序号的"坑"，但把结果缓存在 rec 上，避免重复分配
+      const nm = this.build(typeName, original);
+      return nm;
     }
 
     /**
      * 位置级改写时确保映射记录存在，并把「产出文本 → 原文」这对写进去。
-     * 记录本体沿用默认路径的假名（整值那条），hitPairs 里额外存改写产出，
-     * 还原时两串都能反查到同一个原文。
+     * 记录本体的 masked 就是该值的统一假名（整值路径那条），
+     * hitPairs 里额外存"这一处实际产出的文本"，还原时两串都能反查到同一原文。
      */
     _ensureRecForPair(typeName, original, k, pair, hitIdx) {
       let rec = this.records.get(k);
       if (!rec) {
         // 直接构造，避免递归进 hitOverride 分支。
-        // 整值假名此刻还没分配：留空，等它走到默认分支时由 _touch 填上。
-        // 这里**不能调 build()**，否则白占一个序号，把后面的值全挤后一位。
+        // 整值假名此刻若还没分配，先留空，等它走到默认路径时由 _touch 补上；
+        // 这里不预调 build()，避免白白占掉一个序号。
         rec = {
           original: original,
           type: typeName,
@@ -400,8 +386,7 @@
       for (let i = 0; i < rec.hitPairs.length; i++) if (rec.hitPairs[i].from === pair.from) dup = true;
       if (!dup) rec.hitPairs.push(pair);
 
-      // 把 hits 数组补齐到 hitIdx 位置（历史位置用占位），再填这一处。
-      // 这样 hits.length 始终等于"已经处理过的位置数"，序号不会错位。
+      // 把 hits 补齐到 hitIdx 位置，再填这一处，保证序号不推进错位
       const n = Math.max(0, Number(hitIdx) || 0);
       while (rec.hits.length < n) {
         rec.hits.push({ label: '', file: this.currentFile || '', off: false });
@@ -833,33 +818,28 @@
       ]];
       let i = 1;
       this.records.forEach(function (v) {
-        rows.push([
-          i++,
-          v.cat ? (v.cat + '.' + (CATEGORY_MAP.get(v.cat) || ['', ''])[1]) : '',
-          v.type,
-          v.level,
-          // v4.0：写**真正被替换的文本**，保证「原始值↔脱敏值」这对能直接用于还原
-          (v.actualOriginal == null ? v.original : v.actualOriginal),
-          v.masked,
-          v.rule,
-          v.count,
-          v.files.join(FILE_JOIN),
-          v.note || '',
-        ]);
-        // 位置级改写（只脱某一段 / 该处单独换名）：每一处产出的文本必须**单独一行**，
-        // 否则还原时按假名反查不到，正是"匹配 0%、改过的还原不了"的根因。
+        const cat = v.cat ? (v.cat + '.' + (CATEGORY_MAP.get(v.cat) || ['', ''])[1]) : '';
+        const files = v.files.join(FILE_JOIN);
+        // 整值那一条：只有分配过假名才有意义
+        // （masked 为空 = 该值只在位置级改写里出现过，由下面的 hitPairs 逐行代替）
+        if (v.masked) {
+          rows.push([
+            i++, cat, v.type, v.level,
+            // 写**真正被替换的文本**，保证「原始值↔脱敏值」这对能直接用于还原
+            (v.actualOriginal == null ? v.original : v.actualOriginal),
+            v.masked, v.rule, v.count, files, v.note || '',
+          ]);
+        }
+        // 位置级改写（只脱某一段 / 该处单独换名）：每一处的产出文本单独一行，
+        // 否则还原时按假名反查不到——这正是"匹配 0%、改过的还原不了"的根因。
         if (v.hitPairs && v.hitPairs.length) {
           v.hitPairs.forEach(function (p) {
             rows.push([
-              i++,
-              v.cat ? (v.cat + '.' + (CATEGORY_MAP.get(v.cat) || ['', ''])[1]) : '',
-              p.type || v.type,
-              v.level,
-              p.to,          // 原始值 = 产出的那串文本真正对应的原文
+              i++, cat, p.type || v.type, v.level,
+              p.to,          // 原始值 = 这段产出文本真正对应的原文
               p.from,        // 脱敏值 = 文件里实际出现的文本（可含未脱敏后缀）
-              v.rule + '（按位置改写）',
-              1,
-              v.files.join(FILE_JOIN),
+              (v.rule || '一致性假名') + '（按位置改写）',
+              1, files,
               '位置级改写：原文「' + p.orig + '」只替换了指定片段',
             ]);
           });
