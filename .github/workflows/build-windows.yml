@@ -188,11 +188,31 @@ jobs:
           "@ >> $env:GITHUB_STEP_SUMMARY
 
       # ---------------------------------------------------------------- 发 Release（仅 tag 触发）
+      # 同名 Release 被重建时 action-gh-release 只做「追加附件」，不会删旧附件。
+      # 实测：v4.0.0 的 Release 删 tag 重建后，旧 exe 仍残留（且旧名无中文前缀），
+      # 同事在下载页会看到两个 exe 分不清哪个是新版。所以发版前先清空该 Release 的旧附件。
+      - name: 清理同名 Release 的旧附件
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $rel = gh release view $tag --repo "${{ github.repository }}" --json assets 2>$null
+          if (-not $rel) { Write-Host "Release $tag 尚不存在，跳过清理"; exit 0 }
+          $names = ($rel | ConvertFrom-Json).assets | ForEach-Object { $_.name }
+          if (-not $names) { Write-Host "Release $tag 无附件"; exit 0 }
+          foreach ($name in $names) {
+            Write-Host "删除旧附件：$name"
+            gh release delete-asset $tag $name --repo "${{ github.repository }}" --yes
+          }
+
       - name: 创建 Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ steps.find.outputs.path }}
+          overwrite_files: true
           generate_release_notes: true
           body: |
             ## 脱敏工具 Windows 版（安装包名 `Desensitizer`）
