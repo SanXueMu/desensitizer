@@ -154,7 +154,7 @@
     }
     if (!full.trim()) return null;
 
-    // v4.1：带段落号，映射表显示「第 N 段」
+    // v4.0：带段落号，映射表显示「第 N 段」
     const loc = paraNo ? { label: '第 ' + paraNo + ' 段' } : undefined;
     const opt = types ? { types: types, loc: loc } : { loc: loc };
     const masked = processText(full, mapper, opt);

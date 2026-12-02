@@ -91,7 +91,7 @@
     if (!text) return text;
     opt = opt || {};
 
-    // v4.1：把本次调用的位置传给 mapper，get() 命中时写进该值的 hits，
+    // v4.0：把本次调用的位置传给 mapper，get() 命中时写进该值的 hits，
     // UI 据此展示「这个手机号出现在第 3 页第 12 行」并支持逐处开关。
     // 处理完必须还原，否则同一 mapper 后续处理的段落会串位置。
     const prevLoc = mapper ? mapper.currentLoc : null;
@@ -253,7 +253,7 @@
     s = mapper.maskGeo(s);
 
     const result = restore(s, guarded.saved);
-    if (mapper) mapper.currentLoc = prevLoc;   // v4.1：还原位置，避免串到下一次调用
+    if (mapper) mapper.currentLoc = prevLoc;   // v4.0：还原位置，避免串到下一次调用
     return result;
   }
 

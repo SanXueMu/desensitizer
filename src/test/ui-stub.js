@@ -16,6 +16,13 @@ const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]);
 // 需要断言「取消」行为时把它设 false。
 let autoConfirmSave = true;
 
+// 输入弹层（#askOverlay）的桩行为：
+//   null（默认）  = 不管，测试里自己找到按钮点击
+//   'ok'         = 自动点「确定」（沿用输入框当前值）
+//   'cancel'     = 自动点「取消」
+//   'reset'      = 自动点「恢复为原值」（有该按钮才点，否则退回取消）
+let autoAsk = null;
+
 function mkEl(tag, id) {
   const e = {
     tagName: tag.toUpperCase(), id, children: [], _cls: new Set(), dataset: {}, hidden: false,
@@ -29,6 +36,9 @@ function mkEl(tag, id) {
     },
     appendChild(c) {
       e.children.push(c); c.parentNode = e;
+      // 动态创建的元素（如 askOverlay）也要能被 getElementById 找到，
+      // 否则连续打开两次弹层时，第二次拿到的仍是旧引用（或 null）。
+      if (c && c.id) byId[c.id] = c;
       // v4.0：保存确认框（#saveOverlay）挂到 body 时，桩里自动点「保存」，
       // 模拟真实用户确认。否则 saveBlob 返回的 Promise 永远挂着，测试卡死。
       if (e === body && c && c.id === 'saveOverlay' && autoConfirmSave) {
@@ -37,10 +47,25 @@ function mkEl(tag, id) {
           if (ok) ok.click();
         });
       }
+      // 输入弹层：按 autoAsk 自动操作，避免测试里 Promise 永远挂着
+      if (e === body && c && c.id === 'askOverlay' && autoAsk) {
+        setImmediate(() => {
+          let btn = null;
+          if (autoAsk === 'ok') btn = findAll(c, '.ask-btn-primary')[0];
+          else if (autoAsk === 'reset') btn = findAll(c, '.ask-btn-reset')[0];
+          else btn = findAll(c, '.ask-btn-ghost')[0];
+          if (!btn) btn = findAll(c, '.ask-btn-ghost')[0];
+          if (btn) btn.click();
+        });
+      }
       return c;
     },
     get selectedOptions() { return [{ textContent: '假名' }]; },
-    remove() { if (e.parentNode) e.parentNode.children = e.parentNode.children.filter(x => x !== e); },
+    remove() {
+      if (e.parentNode) e.parentNode.children = e.parentNode.children.filter(x => x !== e);
+      // 注销：移除后 getElementById 不能再返回它（弹层关闭后的正确语义）
+      if (e.id && byId[e.id] === e) delete byId[e.id];
+    },
     replaceWith(n) { const p = e.parentNode; if (p) { const i = p.children.indexOf(e); p.children[i] = n; n.parentNode = p; } },
     addEventListener(t, f) { e._l[t] = f; },
     click() { e._l.click && e._l.click({ preventDefault() {}, stopPropagation() {}, target: e }); },
@@ -48,6 +73,8 @@ function mkEl(tag, id) {
     querySelectorAll(sel) { return findAll(e, sel); },
     closest(sel) { let n = e; while (n) { if (match(n, sel)) return n; n = n.parentNode; } return null; },
     setAttribute() {}, getAttribute() { return null; }, focus() {}, scrollIntoView() {},
+    // input.select() / setSelectionRange()：askText 打开时自动全选，桩里空实现即可
+    select() {}, setSelectionRange() {}, setRangeText() {},
   };
   Object.defineProperty(e, 'className', {
     get() { return [...e._cls].join(' '); },
@@ -203,4 +230,8 @@ function onDownload(fn) { downloadHook = fn; }
 })();
 // 默认钩子：只记录文件名（ui-probe 用）；需要落盘时再 onDownload 覆盖
 onDownload(function (name) { downloads.push(name); });
-module.exports = { CTX, byId, subtabs, downloads, FFile, FBlob, clickSub, ROOT, vm, onDownload };
+module.exports = {
+  CTX, byId, subtabs, downloads, FFile, FBlob, clickSub, ROOT, vm, onDownload,
+  // 输入弹层控制：setAsk('ok'|'cancel'|'reset'|null)
+  setAsk: function (v) { autoAsk = v; },
+};

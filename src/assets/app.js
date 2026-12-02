@@ -355,8 +355,12 @@
    * 所以凡是要用户输入的地方，一律走这个自建弹层。
    *
    * @param {{title:string, label?:string, value?:string, hint?:string,
-   *          okText?:string, cancelText?:string}} opt
+   *          okText?:string, cancelText?:string,
+   *          resetText?:string, resetValue?:string}} opt
+   *   resetText 给了就显示「恢复为原值」按钮（返回 resetValue，默认空串）
    * @returns {Promise<string|null>} 确认返回输入值（已 trim），取消返回 null
+   *   注意：重置返回 resetValue（可能是空串 ''），与「取消」的 null 必须区分开，
+   *   否则「撤销修改」和「什么都不做」会被混为一谈。
    */
   function askText(opt) {
     return new Promise(function (resolve) {
@@ -397,6 +401,19 @@
 
       const acts = document.createElement('div');
       acts.className = 'ask-acts';
+
+      // 恢复为原值：改错了不必手工拼回原文，也不影响其它已改的值
+      if (opt.resetText) {
+        const reset = document.createElement('button');
+        reset.type = 'button';
+        reset.className = 'ask-btn ask-btn-reset';
+        reset.textContent = opt.resetText;
+        reset.title = '撤销本次修改，恢复为自动识别的原值';
+        reset.addEventListener('click', function () {
+          close(opt.resetValue == null ? '' : opt.resetValue);
+        });
+        acts.appendChild(reset);
+      }
 
       const cancel = document.createElement('button');
       cancel.type = 'button';
@@ -1295,7 +1312,7 @@
 
           // v4.0：手工修正识别值——识别不可能百分百准（如整段被当成客户名），
           // 让用户点这里把「真正要脱敏的那一段」写出来。
-          // v4.1：位置展开按钮——点开看这个值出现在哪几处，并能逐处决定脱不脱
+          // v4.0：位置展开按钮——点开看这个值出现在哪几处，并能逐处决定脱不脱
           if (v.hits && v.hits.length) {
             const lo = document.createElement('button');
             lo.type = 'button';
@@ -1322,15 +1339,23 @@
             ev.preventDefault();
             ev.stopPropagation();
             const cur = v.override || v.original;
+            const changed = !!v.override;
             askText({
-              title: '手工修正脱敏范围',
+              title: changed ? '修改脱敏范围（当前已改）' : '手工修正脱敏范围',
               label: '识别值：' + v.original,
               value: cur,
-              hint: '填写其中**真正需要脱敏的那一段**；留空或保持原样则恢复为整个值。',
-              okText: '确定'
+              hint: changed
+                ? '已改为「' + v.override + '」→ 实际脱敏：' + v.override +
+                  '。填写要脱敏的那一段；点「恢复为原值」撤销本次修改，其它设置不受影响。'
+                : '填写其中真正需要脱敏的那一段；留空或保持原样则恢复为整个值。',
+              okText: '确定',
+              // 只有改过之后才给「恢复为原值」——没改过时它没有意义
+              resetText: changed ? '恢复为原值' : undefined
             }).then(function (next) {
+              // null = 取消，什么都不做（保留当前状态）
               if (next === null) return;
-              const val = next.trim();
+              const val = String(next).trim();
+              // 空串或等于原值 = 撤销修改，回到自动识别的整值
               if (!val || val === v.original) delete v.override;
               else v.override = val;
               refreshFileBlock(it);
@@ -1340,7 +1365,7 @@
 
           ul.appendChild(row);
 
-          // v4.1：展开的位置明细——逐个位置一行，可单独保留/脱敏
+          // v4.0：展开的位置明细——逐个位置一行，可单独保留/脱敏
           if (v._openLoc && v.hits && v.hits.length) {
             const locRow = document.createElement('div');
             locRow.className = 'loclist';
@@ -1780,7 +1805,7 @@
           if (!f.values || !f.values.length) return;
           f.values.forEach(function (v) {
             if (v.off) { mapper.skipValue(f.type, v.original); nSkip += 1; }
-            // v4.1：逐处跳过——同一值只有部分位置不脱
+            // v4.0：逐处跳过——同一值只有部分位置不脱
             if (v.offHits) {
               Object.keys(v.offHits).forEach(function (hi) {
                 mapper.skipHit(f.type, v.original, Number(hi));

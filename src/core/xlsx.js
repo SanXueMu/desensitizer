@@ -168,7 +168,7 @@
     return m ? Number(m[1]) : -1;
   }
 
-  // ------------------------------------------------------------ v4.1 位置描述
+  // ------------------------------------------------------------ v4.0 位置描述
 
   /** 1 基列号 → 列字母（1→A, 27→AA） */
   function colName(n) {
@@ -242,7 +242,7 @@
 
   function processSheetXml(xml, shared, mapper, opts) {
     opts = opts || {};
-    // v4.1：位置信息用——把 sheet 名带进来，命中时记「工作表!单元格」
+    // v4.0：位置信息用——把 sheet 名带进来，命中时记「工作表!单元格」
     const sheetName = opts.sheetName || '';
     const cells = scanCells(xml);
     const out0 = { xml: xml, changed: 0, typedCount: 0, bioCount: 0, hasHeader: false, classified: false };

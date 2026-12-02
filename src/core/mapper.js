@@ -119,11 +119,11 @@
     // v3.8：值级脱敏选择。用户可以在确认页勾掉某个具体值（如"这家客户名称不用脱"），
     // 这里记 "类型\u0000原文" 的集合，get() 命中时直接返回原文、不生成假名。
     this.skipValues = new Set();
-    // v4.1：逐处跳过。key = type\0original\0序号，序号 = 该值第几次出现（0 基）。
+    // v4.0：逐处跳过。key = type\0original\0序号，序号 = 该值第几次出现（0 基）。
     // 与 skipValues 的区别：skipValues 作用于整个值（所有出现都保留），
     // skipHits 只作用于某一次出现，用于「同一手机号只脱其中两处」这类需求。
     this.skipHits = new Set();
-    // v4.1：记录当前 processText 正在处理的位置（由 pipeline 每段设置），
+    // v4.0：记录当前 processText 正在处理的位置（由 pipeline 每段设置），
     // get() 命中时写进 hit。null 表示不记录位置（纯文本拼接等无坐标场景）。
     this.currentLoc = null;
     // v4.0：用户手工改写识别出的值。
@@ -179,7 +179,7 @@
     }
 
     /**
-     * 记录一次命中位置（v4.1）。
+     * 记录一次命中位置（v4.0）。
      *
      * 为什么需要：用户要求「看到每个具体值出现在哪（PDF 第几页 / Excel 哪个单元格 /
      * Word 第几段 / TXT 第几行），并能**逐处**决定脱不脱」。
@@ -225,7 +225,7 @@
     }
 
     /**
-     * 逐处跳过（v4.1）：把某值第 n 次出现单独设为"保留原文"。
+     * 逐处跳过（v4.0）：把某值第 n 次出现单独设为"保留原文"。
      *
      * key 用 type\0original\0序号。序号由 mapper 内部按出现顺序自增，
      * 与 rec.hits 的下标一致——UI 展示的就是这个顺序，所见即所控。
@@ -315,7 +315,7 @@
       const k = Mapper.key(typeName, original);
       const rec = this.records.get(k);
 
-      // v4.1：逐处跳过——按「第几次出现」决定这一处保不保留。
+      // v4.0：逐处跳过——按「第几次出现」决定这一处保不保留。
       // 注意必须用 rec.hits.length 取当前序号，且**无论保留与否都要记一条 hit**，
       // 否则跳过的那处不占号，后续序号会错位（UI 上点第 3 处却脱了第 4 处）。
       const hitIdx = rec ? (rec.hits ? rec.hits.length : 0) : 0;
@@ -339,7 +339,7 @@
         cat: TYPE_CAT[typeName] || 0,
         level: TYPE_LEVEL[typeName] || '',
         files: this.currentFile ? [this.currentFile] : [],
-        hits: [],                      // v4.1：每次命中的位置
+        hits: [],                      // v4.0：每次命中的位置
         // 审计需要知道这行被人工改写/限定过，否则「原始值」列会让用户困惑
         note: this.overrideValues.has(k) ? '仅脱敏其中：' + this.overrideValues.get(k) : '',
       };

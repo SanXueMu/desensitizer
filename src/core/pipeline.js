@@ -267,6 +267,21 @@
   }
 
   /** 从任意"能读出字"的文档里抽出整篇正文（供只读分析用） */
+
+  /**
+   * v4.0：把 Word/富文本的整篇正文切成「段」分段，供 profileText 生成精确位置。
+   * Word 段落就是以 \n 分隔的，段号 = 行号（空段不占位置但保留编号，跟 Word 显示一致）。
+   */
+  function wordSegments(body) {
+    const lines = String(body || '').split('\n');
+    const segs = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i]) continue;
+      segs.push({ text: lines[i], label: '第 ' + (i + 1) + ' 段' });
+    }
+    return segs;
+  }
+
   async function wordText(file, kind, encoding, cached) {
     if (kind === 'docx') {
       const res = await docxMod.docxText(cached || new Uint8Array(await file.arrayBuffer()));
@@ -314,16 +329,31 @@
       const bytes = real.bytes || new Uint8Array(await file.arrayBuffer());
       let body;
       let titleNames = null;
+      let pdfDoc = null;
       if (kind === 'pdf') {
         // PDF 只解析一次：正文与"标题姓名"候选同源
         const doc = await pdfMod.pdfText(bytes);
         if (!doc.hasText) throw scannedPdfError(doc.pagesTotal);
+        pdfDoc = doc;
         body = doc.text || '';
         titleNames = doc.names || null;
       } else {
         body = await wordText(file, kind, encoding, bytes);
       }
-      const p = profileMod.profileText(body);
+      // v4.0：PDF 按页、Word 按段落传分段信息，确认页才能显示「第 3 页」「第 5 段」
+      let scanOpts = null;
+      if (kind === 'pdf' && pdfDoc && Array.isArray(pdfDoc.pages)) {
+        scanOpts = {
+          segments: pdfDoc.pages.map(function (pg) {
+            return {
+              text: (pg.paragraphs || []).join('\n'),
+              label: '第 ' + pg.page + ' 页',
+            };
+          }),
+        };
+      }
+      if (!scanOpts && body) scanOpts = { segments: wordSegments(body) };
+      const p = profileMod.profileText(body, scanOpts);
       // PDF：版式层给出的"标题姓名"候选并入姓名字段（低置信度、默认不勾选，由用户确认）
       if (titleNames && titleNames.length) attachTitleNames(p, titleNames);
       // PDF 原位改写只能处理"数字/字母类"。中文类（姓名/地址/单位/省市）字体里没有字形，
@@ -552,7 +582,7 @@
           const r = pdfMaskMod.maskText(text, { types: typesArr });
           if (!r.hits.length) return null;
           const md5 = text + '\u0000' + r.text;
-          // v4.1：带上页码，onReplaced 时写进映射表的 hits，UI 显示「第 3 页」
+          // v4.0：带上页码，onReplaced 时写进映射表的 hits，UI 显示「第 3 页」
           pending.push({ key: md5, hits: r.hits, before: text, after: r.text, page: pageNo });
           return r.text;
         }, {
@@ -730,7 +760,7 @@
         onProgress && onProgress(0.2, '读取');
         const text = await readAllText(file, encoding);
         onProgress && onProgress(0.5, '脱敏');
-        // v4.1：纯文本按行号定位。先按行切分，每行单独处理并带行号，
+        // v4.0：纯文本按行号定位。先按行切分，每行单独处理并带行号，
         // 这样映射表能显示「第 12 行」。行数过多时退回整文处理（避免性能问题）。
         const textLines = text.split('\n');
         let out;

@@ -1055,6 +1055,14 @@ tr.valrow > td { padding: 0 !important; background: #fbfcfd; border-top: 0; }
   color: var(--text-2);
 }
 .ask-btn-ghost:hover { border-color: var(--text-3); color: var(--text); }
+/* 恢复为原值：放最左，与「取消/确定」拉开距离，避免误点 */
+.ask-btn-reset {
+  margin-right: auto;
+  background: #fff;
+  border-color: var(--line-2);
+  color: var(--warn, #b26a00);
+}
+.ask-btn-reset:hover { border-color: var(--warn, #b26a00); background: #fff8ec; }
 .ask-btn-primary {
   background: var(--accent);
   color: #fff;
@@ -1104,7 +1112,7 @@ tr.valrow > td { padding: 0 !important; background: #fbfcfd; border-top: 0; }
   to   { opacity: 1; transform: translate(-50%, 0); }
 }
 
-/* ---------- v4.1：值的位置明细（可逐处决定脱/不脱） ---------- */
+/* ---------- v4.0：值的位置明细（可逐处决定脱/不脱） ---------- */
 .valloc {
   flex: 0 0 auto;
   font: inherit;

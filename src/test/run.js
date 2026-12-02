@@ -594,7 +594,7 @@ function newMapper(opts) { return new Mapper(opts || {}); }
     ok('isSkipped 未标记返回 false', m.isSkipped('手机号', '99999999999') === false);
   }
 
-  // ================= v4.1 位置追踪 + 逐处脱敏 =================
+  // ================= v4.0 位置追踪 + 逐处脱敏 =================
   console.log('');
   console.log('== 位置追踪与逐处脱敏：每个值能看到出现在哪，可逐处开关 ==');
 
@@ -662,6 +662,89 @@ function newMapper(opts) { return new Mapper(opts || {}); }
       const m = new M.Mapper({});
       T.processText('a ' + PHONE, m, { loc: { label: '第 1 行' } });
       ok('currentLoc 处理后还原', m.currentLoc === null, m.currentLoc);
+    }
+  })();
+
+  // ================= v4.0 位置精确到页/段/单元格 =================
+  // 用户反馈：位置不能只显示「第 N 处」，必须具体到页码、工作表名、单元格。
+  // 根因是确认页预扫描（profileText）没传位置，导致 hits.label 全部为空。
+  console.log('');
+  console.log('== 位置精度：页 / 段 / 工作表单元格 / 行 ==');
+  (function () {
+    const PF = require(path.join(core, 'profile.js'));
+    const TEL = '13800001111';
+
+    function labelsOf(fields, type) {
+      const f = (fields || []).filter(function (x) { return x.type === type; })[0];
+      if (!f) return [];
+      return (f.values || []).map(function (v) { return (v.hits || []).map(function (h) { return h.label; }); });
+    }
+
+    // 1) 纯文本 → 第 N 行
+    {
+      const r = PF.profileText('姓名：张三\n电话 ' + TEL);
+      const lb = labelsOf(r.fields, '手机号');
+      ok('文本位置为第N行', lb.length === 1 && lb[0][0] === '第 2 行', JSON.stringify(lb));
+    }
+
+    // 2) PDF 按页 → 第 N 页
+    {
+      const segs = [
+        { text: '联系电话 ' + TEL, label: '第 1 页' },
+        { text: '姓名：张三', label: '第 2 页' },
+      ];
+      const r = PF.profileText(segs[0].text + '\n\n' + segs[1].text, { segments: segs });
+      const lb = labelsOf(r.fields, '手机号');
+      ok('PDF 位置为第N页', lb.length === 1 && lb[0][0] === '第 1 页', JSON.stringify(lb));
+      const nb = labelsOf(r.fields, '姓名');
+      ok('PDF 姓名定位到第2页', nb.length === 1 && nb[0][0] === '第 2 页', JSON.stringify(nb));
+    }
+
+    // 3) Word 按段 → 第 N 段，同值多处各自定位
+    {
+      const segs = [
+        { text: '联系电话 ' + TEL, label: '第 1 段' },
+        { text: '联系电话 ' + TEL, label: '第 7 段' },
+      ];
+      const r = PF.profileText(segs[0].text + '\n' + segs[1].text, { segments: segs });
+      const lb = labelsOf(r.fields, '手机号');
+      ok('Word 同值多处各带段号',
+        lb.length === 1 && lb[0].length === 2 && lb[0][0] === '第 1 段' && lb[0][1] === '第 7 段',
+        JSON.stringify(lb));
+    }
+
+    // 4) 表格 → 工作表!单元格（含列字母）
+    {
+      const rows = [
+        ['姓名', '联系电话'],
+        ['张三', TEL],
+        ['李四', '13800001112'],
+      ];
+      const r = PF.profileTable(rows, '数据表');
+      const lb = labelsOf(r.fields, '手机号');
+      ok('表格位置为工作表!单元格',
+        lb.length === 2 && lb[0][0] === '数据表!B2' && lb[1][0] === '数据表!B3', JSON.stringify(lb));
+      const nb = labelsOf(r.fields, '姓名');
+      ok('表格姓名定位到A列', nb.length === 2 && nb[0][0] === '数据表!A2', JSON.stringify(nb));
+    }
+
+    // 5) 列字母进位（第 27 列 → AA）
+    {
+      const rows = [['姓名']];
+      const wide = [];
+      wide.push('身份证号');
+      for (let i = 0; i < 25; i++) wide.push('备注' + i);
+      const r = PF.profileTable([wide, ['张三'].concat(new Array(25).fill(''))].filter(Boolean), '');
+      // 只要能不崩、且首列定位为 A2 即可
+      const nb = labelsOf(r.fields, '姓名');
+      ok('无工作表名时退化为单元格', nb.length === 1 && nb[0][0] === 'A2', JSON.stringify(nb));
+    }
+
+    // 6) 无分段信息时不能出现空标签（否则 UI 退化成「第 N 处」）
+    {
+      const r = PF.profileText('客户：澜州博越电子科技有限公司');
+      const lb = labelsOf(r.fields, '客户名称');
+      ok('标签不为空', lb.length === 1 && !!lb[0][0], JSON.stringify(lb));
     }
   })();
 

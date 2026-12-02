@@ -2,7 +2,7 @@
 // UI 状态机探针：node test/ui-probe.js（在 dist/脱敏工具v3.4/ 下）
 const fs = require('fs');
 const path = require('path');
-const { CTX, byId, subtabs, downloads, FFile, clickSub } = require('./ui-stub.js');
+const { CTX, byId, subtabs, downloads, FFile, clickSub, setAsk } = require('./ui-stub.js');
 const ok0 = (n, c) => c;
 const _ok = ok0;
 
@@ -204,6 +204,90 @@ ok('审计三按钮可用', !byId.btnAudit.disabled && !byId.btnAuditCsv.disable
       cfg.querySelectorAll('.valinfo')[0].textContent);
     ok('「逐项」按钮显示已留数', /已留 1/.test(cfg.querySelectorAll('.cfg-expand')[target].textContent),
       cfg.querySelectorAll('.cfg-expand')[target].textContent);
+  }
+
+  // ================= 「改」弹窗：恢复为原值 =================
+  // 用户要求：改错了不用手工拼回原文（那样会丢其它已改设置），要有明确的撤销入口。
+  console.log('== 「改」弹窗的取消 / 恢复为原值 ==');
+  {
+    const csv = '客户单位,手机号\n澜州博越电子科技有限公司,13800001111\n';
+    byId.btnClear._l.click();
+    byId.picker.files = [new CTX.File([new TextEncoder().encode(csv)], 'edit.csv')];
+    byId.picker._l.change();
+    byId.btnRun._l.click();
+    await new Promise(function (r) { setTimeout(r, 2500); });
+
+    const cfg = byId.cfgBody;
+    // 找到客户名称那一组的「逐项」并展开
+    const exps = cfg.querySelectorAll('.cfg-expand');
+    for (let i = 0; i < exps.length; i++) {
+      exps[i]._l.click();
+      await new Promise(function (r) { setTimeout(r, 120); });
+      if (cfg.querySelectorAll('.valitem').length) break;
+    }
+    const items = cfg.querySelectorAll('.valitem');
+    ok('有可编辑的值', items.length > 0, items.length);
+
+    const edBtn = cfg.querySelectorAll('.valedit')[0];
+    ok('值旁有「改」按钮', !!edBtn, edBtn && edBtn.textContent);
+
+    // ① 尚未修改时，弹层里不应出现「恢复为原值」
+    setAsk(null);
+    edBtn._l.click({ preventDefault() {}, stopPropagation() {}, target: edBtn });
+    await new Promise(function (r) { setTimeout(r, 150); });
+    const ov1 = document.getElementById('askOverlay');
+    ok('未修改时不显示「恢复为原值」',
+      !ov1 || ov1.querySelectorAll('.ask-btn-reset').length === 0);
+    if (ov1) {
+      const cancel1 = ov1.querySelectorAll('.ask-btn-ghost')[0];
+      cancel1._l.click();
+    }
+    await new Promise(function (r) { setTimeout(r, 120); });
+
+    // ② 改一次：确定后按钮变「已改」
+    setAsk(null);
+    cfg.querySelectorAll('.valedit')[0]._l.click({ preventDefault() {}, stopPropagation() {}, target: cfg.querySelectorAll('.valedit')[0] });
+    await new Promise(function (r) { setTimeout(r, 150); });
+    const ov2 = document.getElementById('askOverlay');
+    ok('第二次打开弹层', !!ov2);
+    const inp2 = ov2.querySelectorAll('.ask-input')[0];
+    inp2.value = '博越电子';
+    ov2.querySelectorAll('.ask-btn-primary')[0]._l.click();
+    await new Promise(function (r) { setTimeout(r, 250); });
+    ok('确定后按钮显示「已改」',
+      cfg.querySelectorAll('.valedit')[0].textContent === '已改',
+      cfg.querySelectorAll('.valedit')[0].textContent);
+
+    // ③ 再打开：应出现「恢复为原值」，点它 → 撤销，其它设置不受影响
+    setAsk(null);
+    cfg.querySelectorAll('.valedit')[0]._l.click({ preventDefault() {}, stopPropagation() {}, target: cfg.querySelectorAll('.valedit')[0] });
+    await new Promise(function (r) { setTimeout(r, 150); });
+    const ov3 = document.getElementById('askOverlay');
+    const resets = ov3.querySelectorAll('.ask-btn-reset');
+    ok('改过之后出现「恢复为原值」', resets.length === 1,
+      JSON.stringify(ov3.querySelectorAll('.ask-btn').map(function (b) { return b.textContent; })));
+    ok('恢复按钮文案明确', resets[0] && resets[0].textContent === '恢复为原值',
+      resets[0] && resets[0].textContent);
+    resets[0]._l.click();
+    await new Promise(function (r) { setTimeout(r, 250); });
+    ok('点「恢复为原值」后回到「改」',
+      cfg.querySelectorAll('.valedit')[0].textContent === '改',
+      cfg.querySelectorAll('.valedit')[0].textContent);
+    ok('恢复后值清单仍在（没重新识别）', cfg.querySelectorAll('.valitem').length > 0,
+      cfg.querySelectorAll('.valitem').length);
+
+    // ④ 取消（Esc/点取消）不改动已改状态
+    setAsk(null);
+    cfg.querySelectorAll('.valedit')[0]._l.click({ preventDefault() {}, stopPropagation() {}, target: cfg.querySelectorAll('.valedit')[0] });
+    await new Promise(function (r) { setTimeout(r, 150); });
+    const ov4 = document.getElementById('askOverlay');
+    ov4.querySelectorAll('.ask-input')[0].value = '临时的';
+    ov4.querySelectorAll('.ask-btn-ghost')[0]._l.click();   // 取消
+    await new Promise(function (r) { setTimeout(r, 200); });
+    ok('取消不写入修改',
+      cfg.querySelectorAll('.valedit')[0].textContent === '改',
+      cfg.querySelectorAll('.valedit')[0].textContent);
+    setAsk(null);
   }
 
   console.log('== 手动切页 ==');

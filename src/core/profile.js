@@ -149,7 +149,21 @@
    * @param {string[][]} rows 整张表的二维数组
    * @returns {{headerRow:number, colCount:number, fields:Array}}
    */
-  function profileTable(rows) {
+  /** 0 基列号 → Excel 列字母（0→A、25→Z、26→AA） */
+  function colLetter(n) {
+    let s = '';
+    let x = n + 1;
+    while (x > 0) {
+      const m = (x - 1) % 26;
+      s = String.fromCharCode(65 + m) + s;
+      x = Math.floor((x - 1) / 26);
+    }
+    return s;
+  }
+
+  function profileTable(rows, sheetName) {
+    // v4.0：位置要精确到「工作表!单元格」或「第 N 行」，表格必须知道自己在哪个 sheet。
+    const sheetTag = sheetName ? String(sheetName) : '';
     const hdr = locateHeader(rows);
     const headerRow = hdr.index;
     const header = headerRow >= 0 ? rows[headerRow] : [];
@@ -197,12 +211,23 @@
           const arr = samplesByType[t] || (samplesByType[t] = []);
           if (arr.length < SAMPLE_MAX) arr.push(v);
           // v3.8 值级选择：列里每个不同的值都要记（含次数），供确认页逐项勾选
-          // v4.1：每个值记次数 + 出现位置（行号，UI 显示「第 12 行」并支持逐处开关）
+          // v4.0：每个值记次数 + 出现位置（行号，UI 显示「第 12 行」并支持逐处开关）
           const vmap = valueMapByType[t] || (valueMapByType[t] = new Map());
           let ve = vmap.get(v);
           if (!ve) { ve = { count: 0, hits: [] }; vmap.set(v, ve); }
           ve.count += 1;
-          if (ve.hits.length < 200) ve.hits.push({ label: '第 ' + (r + 1) + ' 行', row: r + 1 });
+          if (ve.hits.length < 200) {
+            const rowNo = r + 1;
+            // v4.0：表格类给单元格坐标（Sheet1!D12 / 数据表!C3），比「第 N 行」精确到列
+            const ref = colLetter(c) + rowNo;
+            ve.hits.push({
+              label: sheetTag ? sheetTag + '!' + ref : ref,
+              row: rowNo,
+              col: c,
+              cell: ref,
+              sheet: sheetTag || undefined,
+            });
+          }
         } else if (isPlainValue(stripTail(v))) {
           plain += 1;
         }
@@ -291,9 +316,47 @@
    * 文本文件没有"列"，直接把检出的 15 类信息变成可选字段。
    * 用一个临时 Mapper 跑一遍拿统计，样例用脱敏后的值（不泄露原文）。
    */
-  function profileText(text) {
+  function profileText(text, opts) {
     const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
-    processText(text, m);
+    // v4.0：预扫描也要带位置，否则 hits 的 label 为空，
+    // 确认页只能退化成「第 1 处」「第 2 处」——用户要的是「第 12 行」「第 3 页」「第 5 段」。
+    //
+    // opts.segments 给定时按「段」处理，每段带自己的位置标签：
+    //   PDF  → [{ text: 第N页全文, label: '第 3 页' }, ...]
+    //   Word → [{ text: 第N段全文, label: '第 5 段' }, ...]
+    // 这样一段内出现多次也能各自定位（页内再按行细分）。
+    if (opts && Array.isArray(opts.segments) && opts.segments.length) {
+      opts.segments.forEach(function (seg) {
+        const segText = String(seg && seg.text != null ? seg.text : '');
+        if (!segText) return;
+        const segLabel = (seg && seg.label) || '';
+        const lines = segText.split('\n');
+        if (lines.length <= 20000) {
+          for (let i = 0; i < lines.length; i++) {
+            const ln = lines[i];
+            if (!ln) continue;
+            // 有段标签（页/段）时**只用段标签**：执行阶段写进映射表的也是「第 3 页」「第 5 段」，
+            // 两处必须一致，否则用户确认页看到的和报告里对不上。
+            const label = segLabel || ('第 ' + (i + 1) + ' 行');
+            processText(ln, m, { loc: { label: label } });
+          }
+        } else {
+          processText(segText, m, { loc: { label: segLabel || undefined } });
+        }
+      });
+    } else {
+      // 没有分段信息（纯文本文件）：按行号定位
+      const scanLines = String(text).split('\n');
+      if (scanLines.length <= 20000) {
+        for (let i = 0; i < scanLines.length; i++) {
+          const ln = scanLines[i];
+          if (!ln) continue;
+          processText(ln, m, { loc: { label: '第 ' + (i + 1) + ' 行' } });
+        }
+      } else {
+        processText(text, m);
+      }
+    }
 
     // 值级选择用：每个类型下命中的**具体值**清单。
     // 确认页要让用户逐值勾选（"这家公司不脱、那家公开无所谓"），
@@ -309,7 +372,7 @@
         }
         // 完整值清单（对密钥类不收集原文，避免把口令明文带到界面/报告里）
         // 同一原文在多处出现时 records 已按 key 合并，这里直接推入即可
-        // v4.1：同时带上每次命中的位置，UI 可展开看「出现在哪」并逐处开关
+        // v4.0：同时带上每次命中的位置，UI 可展开看「出现在哪」并逐处开关
         e.values.push({
           original: rec.original,
           masked: rec.masked,
@@ -520,7 +583,7 @@
       const name = rev.get(path) || ('工作表' + (i + 1));
       const rows = sheetToRows(dec.decode(files.get(path)), shared);
       if (rows.classified) classified = true;
-      const p = profileTable(rows);
+      const p = profileTable(rows, name);
       sheets.push({
         // key 必须是 zip 内路径：执行阶段 processXlsx 按路径查计划
         key: path,
