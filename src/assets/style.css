@@ -1,16 +1,17 @@
 /* style.css —— 单页样式，无框架、无外部字体、无图片资源 */
 :root {
   color-scheme: light;                 /* 避免 Windows 深色模式下原生控件变黑 */
-  --bg: #f4f6f9;
+  /* 主色 = 中天浩标志深蓝，与图标同源（2026-12-02 视觉统一） */
+  --bg: #f7f8fa;
   --card: #ffffff;
-  --line: #e5e8ef;
-  --line-2: #d6dbe4;
-  --text: #171a21;
-  --text-2: #5a6373;
-  --text-3: #8b93a3;
-  --accent: #2563eb;
-  --accent-dark: #1d4ed8;
-  --accent-weak: #eff4ff;
+  --line: #e6e8ee;
+  --line-2: #d5d8e2;
+  --text: #202450;
+  --text-2: #5c6278;
+  --text-3: #8a8fa3;
+  --accent: #202450;
+  --accent-dark: #2c3266;
+  --accent-weak: #e8eaf3;
   --ok: #0f7b4f;
   --ok-weak: #eafaf1;
   --err: #b42318;
@@ -21,10 +22,10 @@
   --block-weak: #fdeceb;
   --high: #b54708;
   --high-weak: #fff6e8;
-  --mid: #175cd3;
-  --mid-weak: #eff6ff;
-  --radius: 12px;
-  --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 1px 3px rgba(16, 24, 40, .06);
+  --mid: #2c3266;
+  --mid-weak: #e8eaf3;
+  --radius: 10px;
+  --shadow: 0 1px 3px rgba(32, 36, 80, .06);
 }
 
 * { box-sizing: border-box; }
@@ -49,13 +50,12 @@ html, body {
 .hd-left { display: flex; gap: 13px; align-items: center; }
 .logo {
   width: 42px; height: 42px; flex: 0 0 42px;
-  border-radius: 11px;
-  background: linear-gradient(160deg, #3b82f6, #1d4ed8);
-  color: #fff;
+  border-radius: 10px;
+  overflow: hidden;
   display: flex; align-items: center; justify-content: center;
-  font-size: 20px; font-weight: 600;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, .28);
+  box-shadow: 0 1px 3px rgba(32, 36, 80, .12);
 }
+.logo img { width: 100%; height: 100%; display: block; }
 .hd h1 {
   margin: 0; font-size: 19px; font-weight: 650; letter-spacing: .2px;
   display: flex; align-items: center; gap: 8px;
@@ -72,7 +72,7 @@ html, body {
   background: var(--card);
   border: 1.5px dashed var(--line-2);
   border-radius: var(--radius);
-  padding: 32px 20px 22px;
+  padding: 44px 20px 30px;
   text-align: center;
   cursor: pointer;
   transition: border-color .15s, background .15s;
@@ -162,9 +162,9 @@ html, body {
   font-size: 12.5px;
   line-height: 1.6;
 }
-.notice { background: var(--accent-weak); color: #1e40af; border: 1px solid #d6e4ff; }
+.notice { background: var(--accent-weak); color: #202450; border: 1px solid #d5d8e2; }
 .banner.warn { background: var(--warn-weak); color: var(--warn); border: 1px solid #f5e2b3; }
-.banner.info { background: var(--accent-weak); color: #1e40af; border: 1px solid #d6e4ff; }
+.banner.info { background: var(--accent-weak); color: #202450; border: 1px solid #d5d8e2; }
 
 /* ---------------- 面板 ---------------- */
 .panel {
@@ -688,10 +688,10 @@ table.cfg tr.off td.ht { color: var(--text-3); opacity: .62; }
   margin-top: 11px;
   padding: 12px 14px;
   background: var(--accent-weak);
-  border: 1px solid #d6e4ff;
+  border: 1px solid #d5d8e2;
   border-radius: 9px;
 }
-.seal-unlock-title { font-size: 12.5px; color: #1e40af; margin-bottom: 9px; line-height: 1.6; }
+.seal-unlock-title { font-size: 12.5px; color: #202450; margin-bottom: 9px; line-height: 1.6; }
 .seal-unlock-title b { font-weight: 500; }
 .seal-unlock-row { display: flex; gap: 8px; align-items: center; }
 .seal-unlock-row input {
@@ -793,7 +793,7 @@ table.cfg tr.off td.ht { color: var(--text-3); opacity: .62; }
   border-radius: 8px;
   background: #fff; color: var(--ink, #171a21);
 }
-.save-name:focus { outline: none; border-color: var(--accent, #2563eb); box-shadow: 0 0 0 3px rgba(37, 99, 235, .12); }
+.save-name:focus { outline: none; border-color: var(--accent, #202450); box-shadow: 0 0 0 3px rgba(32, 36, 80, .12); }
 .save-where {
   margin: 0 0 6px;
   font: inherit; font-size: 12px;
@@ -822,11 +822,11 @@ table.cfg tr.off td.ht { color: var(--text-3); opacity: .62; }
 }
 .save-cancel:hover { background: #f3f5f8; }
 .save-ok {
-  border: 1px solid var(--accent, #2563eb);
-  background: var(--accent, #2563eb); color: #fff;
+  border: 1px solid var(--accent, #202450);
+  background: var(--accent, #202450); color: #fff;
 }
 .save-ok:hover { filter: brightness(.94); }
-.save-acts button:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; }
+.save-acts button:focus-visible { outline: 2px solid var(--accent, #202450); outline-offset: 2px; }
 
 /* ================= v3.6 工作区子标签（分段式） ================= */
 .subtabs {

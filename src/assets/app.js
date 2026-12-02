@@ -1907,7 +1907,7 @@
       '.meta{color:#5a6373;font-size:12px;margin-bottom:4px}' +
       '.verdict{display:inline-block;padding:6px 14px;border-radius:6px;font-weight:600;margin:14px 0 4px}' +
       '.v-BLOCK{background:#fdeceb;color:#912018}.v-MASKED{background:#fff6e8;color:#b54708}' +
-      '.v-SUGGEST{background:#eff6ff;color:#175cd3}.v-CLEAN{background:#eafaf1;color:#0f7b4f}' +
+      '.v-SUGGEST{background:#e8eaf3;color:#2c3266}.v-CLEAN{background:#eafaf1;color:#0f7b4f}' +
       'table{width:100%;border-collapse:collapse;margin:6px 0 4px}' +
       'th,td{text-align:left;padding:6px 10px;border-bottom:1px solid #f2f4f7;vertical-align:top;word-break:break-all}' +
       'th{font-size:11.5px;color:#8b93a3;font-weight:600;background:#fafbfd;white-space:nowrap}' +
