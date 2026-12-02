@@ -100,11 +100,87 @@
   function clearNotice() { el.notice.hidden = true; }
 
   /**
+   * 从 Office（xlsx/docx）的 ZIP 包里抽出可见文本。
+   * **关键**：xlsx/docx 是 ZIP 压缩包，直接当文本按 UTF-8 解出来是二进制乱码，
+   * 匹配率必然 0%——这正是"txt 匹配 100%、xlsx 匹配 0%"的根因。
+   */
+  async function extractOfficeText(buf) {
+    if (!DZ.zip || !DZ.zip.unzip) return null;
+    let files;
+    try { files = await DZ.zip.unzip(buf); } catch (e) { return null; }
+    const dec = new TextDecoder('utf-8');
+    const parts = [];
+    // xlsx：先拿共享字符串表，再扫每个工作表取 t="s" 的索引
+    const sst = files.get('xl/sharedStrings.xml');
+    const shared = [];
+    if (sst) {
+      const xml = dec.decode(sst);
+      const re = /<si>([\s\S]*?)<\/si>/g;
+      let m;
+      while ((m = re.exec(xml))) {
+        let t = '';
+        const tr = /<t[^>]*>([\s\S]*?)<\/t>/g;
+        let m2;
+        while ((m2 = tr.exec(m[1]))) t += m2[1];
+        shared.push(t);
+      }
+    }
+    for (const name of files.keys()) {
+      if (/^xl\/worksheets\/sheet[^/]*\.xml$/.test(name)) {
+        const xml = dec.decode(files.get(name));
+        const re = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
+        let m;
+        while ((m = re.exec(xml))) {
+          const attr = m[1] || '';
+          const body = m[2] || '';
+          // ① 内联字符串 t="inlineStr"：<is><t>文本</t></is>
+          //    WPS/部分导出工具的 xlsx **全部单元格都是这种**，不处理就会漏掉整列数据
+          if (/t="inlineStr"/.test(attr)) {
+            const ir = /<t[^>]*>([\s\S]*?)<\/t>/g;
+            let t = '', m2;
+            while ((m2 = ir.exec(body))) t += m2[1];
+            if (t) parts.push(t);
+            continue;
+          }
+          const vm = /<v>([\s\S]*?)<\/v>/.exec(body);
+          if (!vm) continue;
+          // ② 共享字符串 t="s"：<v>索引</v> → shared[索引]
+          if (/t="s"/.test(attr)) {
+            const v = shared[parseInt(vm[1], 10)];
+            if (v !== undefined) parts.push(v);
+          } else {
+            // ③ 数字/其他：直接用值
+            parts.push(vm[1]);
+          }
+        }
+      } else if (/^word\/document\.xml$/.test(name)) {
+        const xml = dec.decode(files.get(name));
+        const re = /<w:t[^>]*>([\s\S]*?)<\/w:t>/g;
+        let m;
+        while ((m = re.exec(xml))) parts.push(m[1]);
+      } else if (/^word\/(header|footer)\d*\.xml$/.test(name)) {
+        const xml = dec.decode(files.get(name));
+        const re = /<w:t[^>]*>([\s\S]*?)<\/w:t>/g;
+        let m;
+        while ((m = re.exec(xml))) parts.push(m[1]);
+      }
+    }
+    return parts.length ? parts.join('\n') : null;
+  }
+
+  /**
    * 读文本：先看 BOM，再按严格 UTF-8 试，失败退 GBK。
    * Excel 另存的 CSV 在中文 Windows 上多为 GBK，这一步不能省。
+   * Office 二进制格式（xlsx/docx）先解包取文本，否则只会得到乱码。
    */
   async function readText(file) {
     const buf = new Uint8Array(await file.arrayBuffer());
+    // ZIP 魔数 50 4B 03 04 → 多半是 xlsx/docx，先解包
+    if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4B &&
+        buf[2] === 0x03 && buf[3] === 0x04) {
+      const t = await extractOfficeText(buf);
+      if (t !== null) return { text: t, encoding: 'office(zip)' };
+    }
     if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
       return { text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(buf), encoding: 'utf-8' };
     }

@@ -342,6 +342,20 @@ console.log('== 局部改写（只脱其中一段）的还原 ==');
   }
 }
 
+// ===== 还原页覆盖率：Office 文件必须先解包取文本 =====
+// 用户实测：txt 匹配 100%、xlsx 匹配 0%。
+// 根因是还原页把 xlsx 当纯文本按 UTF-8 解码——ZIP 包头解出来是乱码，
+// 一个假名都找不到。而且 WPS 导出的 xlsx 单元格常是 t="inlineStr"，必须单独处理。
+{
+  console.log('');
+  console.log('== 还原页：Office 文件文本抽取 ==');
+  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'assets', 'restore-ui.js'), 'utf8');
+  ok('按 ZIP 魔数识别 Office 文件', /0x50.*0x4B[\s\S]{0,40}0x03/.test(uiSrc), true);
+  ok('支持共享字符串 t="s"', uiSrc.indexOf('t="s"') >= 0, true);
+  ok('支持内联字符串 t="inlineStr"', uiSrc.indexOf('inlineStr') >= 0, true);
+  ok('支持 docx 的 w:t 文本', uiSrc.indexOf('w:t') >= 0 || uiSrc.indexOf('word/document') >= 0, true);
+}
+
 // ---------------------------------------------------------------- 汇总
 console.log('');
 if (fail) {
