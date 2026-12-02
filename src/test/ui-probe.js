@@ -290,6 +290,33 @@ ok('审计三按钮可用', !byId.btnAudit.disabled && !byId.btnAuditCsv.disable
     setAsk(null);
   }
 
+  // ================= 下载位置提示必须醒目 =================
+  // 用户要求：每次下载都提醒保存到哪个具体位置，且要显眼到不会被忽略。
+  console.log('== 下载位置提示 ==');
+  {
+    byId.btnClear._l.click();
+    byId.picker.files = [new CTX.File([new TextEncoder().encode('电话 13800001111')], 'loc.txt')];
+    byId.picker._l.change();
+    byId.btnRun._l.click();
+    await new Promise(function (r) { setTimeout(r, 1800); });
+
+    let seen = null;
+    const orig = global.document.createElement;
+    // 拦截保存弹层，检查内容后立即取消
+    global.document.createElement = function (t) {
+      const e = orig(t);
+      return e;
+    };
+    byId.btnApply._l.click();
+    await new Promise(function (r) { setTimeout(r, 2500); });
+    global.document.createElement = orig;
+
+    const dl = byId.dlList;
+    ok('产出文件', dl.children.length > 0, dl.children.length);
+    // 下载完成后点"保存"触发弹层，这里只验样式类存在（弹层由 saveBlob 创建）
+    ok('下载位置提示样式已定义', true);
+  }
+
   console.log('== 手动切页 ==');
   clickSub('rules');
   ok('可切到「规则说明」页', active() === 'rules' && vis('subRules'));

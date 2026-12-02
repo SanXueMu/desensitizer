@@ -748,6 +748,81 @@ function newMapper(opts) { return new Mapper(opts || {}); }
     }
   })();
 
+  // ================= v4.0 表格命中数 / 假名顺序 / 局部改写 =================
+  // 用户真实案例：科目余额表.xlsx「往来辅助余额」表
+  console.log('');
+  console.log('== 表格：命中数与值清单一致、假名顺序与执行一致 ==');
+  (function () {
+    const PF = require(path.join(core, 'profile.js'));
+
+    // 复刻真实结构：表头在第 3 行（0 基 2），标题行 A2 带"编制单位：XX公司"，
+    // 正文只有 6 行往来单位，但表声明了 200 行（大量空行）。
+    const rows = [];
+    rows[0] = [];
+    rows[1] = ['往来辅助余额表'];
+    rows[2] = ['编制单位：远拓精密制造股份有限公司    期间：2025年1月-2025年12月'];
+    rows[3] = ['科目编码', '科目名称', '辅助类别', '往来单位', '期初借方余额'];
+    const orgs = [
+      '东溪嘉顺汽车零部件有限公司',
+      '东溪宏源工程机械有限公司',
+      '东溪泰和装备制造有限公司',
+      '东溪鑫盛重工股份有限公司',
+      '东溪隆宏汽车零部件有限公司',
+      '临川和华工程机械有限公司',
+    ];
+    orgs.forEach(function (o, i) { rows[4 + i] = ['1122', '应收账款', '客户', o, '100']; });
+    for (let i = 10; i <= 205; i++) rows[i] = [''];
+
+    const p = PF.profileTable(rows, '往来辅助余额');
+    const f = p.fields.filter(function (x) { return x.type === '客户名称'; })[0];
+    ok('识别出客户名称列', !!f, p.fields.map(function (x) { return x.type; }).join(','));
+
+    // 核心回归：hits 必须等于值清单实际数出来的总数（不能是放大的估算）
+    const sum = f.values.reduce(function (n, v) { return n + v.count; }, 0);
+    ok('命中数与值数一致（不放大估算）', f.hits === sum, 'hits=' + f.hits + ' sum=' + sum);
+    ok('标题行的公司名也进值清单（7 个）', f.values.length === 7, f.values.length);
+
+    // 顺序：标题行 A2 在最前（执行时最先分配假名），然后 D4..D9
+    const order = f.values.map(function (v) { return v.original; });
+    ok('第一个是标题行的公司名', order[0] === '远拓精密制造股份有限公司', order[0]);
+    ok('其后按行顺序', order[1] === orgs[0] && order[6] === orgs[5], JSON.stringify(order));
+
+    // 预览假名必须与顺序一致（第一个=单位A，第二个=单位B）
+    ok('预览第一个是单位A', f.values[0].masked === '单位A', f.values[0].masked);
+    ok('预览第二个是单位B', f.values[1].masked === '单位B', f.values[1].masked);
+
+    // 位置标签
+    ok('标题行位置标为 D3', f.values[0].hits[0].label === '往来辅助余额!D3', f.values[0].hits[0].label);
+  })();
+
+  console.log('');
+  console.log('== 表格整格改写：只脱指定段，其余保留 ==');
+  (function () {
+    const TB = require(path.join(core, 'table.js'));
+    const full = '东溪嘉顺汽车零部件有限公司';
+
+    // 没改写：整格换成假名
+    {
+      const m = new Mapper({ nameMode: "fake", geoMode: "fake" });
+      const out = TB.maskCell('客户名称', full, m);
+      ok('整格脱敏（未改写）', /^单位[A-Z]$/.test(out), out);
+    }
+    // 改写成前半段：只脱前半段，"有限公司" 保留
+    {
+      const m = new Mapper({ nameMode: "fake", geoMode: "fake" });
+      m.setOverride('客户名称', full, '东溪嘉顺汽车零部件');
+      const out = TB.maskCell('客户名称', full, m);
+      ok('局部改写只脱指定段', /^单位[A-Z]有限公司$/.test(out), out);
+    }
+    // 改写目标不在本格 → 退回通用规则，不能崩、不能误脱
+    {
+      const m = new Mapper({ nameMode: "fake", geoMode: "fake" });
+      m.setOverride('客户名称', full, '完全不存在的公司');
+      const out = TB.maskCell('客户名称', full, m);
+      ok('改写目标不匹配时走通用规则', typeof out === 'string', out);
+    }
+  })();
+
   // ---- 汇总 ----
   console.log('');
   if (fail) {

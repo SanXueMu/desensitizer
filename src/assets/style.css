@@ -794,18 +794,45 @@ table.cfg tr.off td.ht { color: var(--text-3); opacity: .62; }
   background: #fff; color: var(--ink, #171a21);
 }
 .save-name:focus { outline: none; border-color: var(--accent, #202450); box-shadow: 0 0 0 3px rgba(32, 36, 80, .12); }
+/* v4.0：下载位置提示必须醒目——用主色描边 + 浅底 + 加粗路径，避免用户忽略 */
 .save-where {
-  margin: 0 0 6px;
-  font: inherit; font-size: 12px;
-  color: var(--text-2, #4b5563);
-  background: #f4f7fb;
-  border: 1px solid var(--line, #e2e8f0);
-  border-radius: 8px;
-  padding: 8px 10px;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 12px 0 16px;
+  background: #eef3ff;
+  border: 2px solid var(--accent, #202450);
+  border-left-width: 5px;
+  border-radius: 10px;
+  padding: 11px 13px;
 }
-.save-how {
-  margin: 0 0 16px;
-  font: inherit; font-size: 11.5px; line-height: 1.6;
+.save-where-icon {
+  font-size: 17px;
+  line-height: 1.25;
+  flex: none;
+}
+.save-where-body { flex: 1; min-width: 0; }
+.save-where-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--accent, #202450);
+  margin-bottom: 5px;
+}
+.save-where-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: #b42318;
+  background: #fff;
+  border: 1px dashed #d0d7e2;
+  border-radius: 6px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+.save-where-how {
+  font-size: 11.5px;
+  line-height: 1.6;
   color: var(--text-3, #6b7280);
 }
 .save-acts {

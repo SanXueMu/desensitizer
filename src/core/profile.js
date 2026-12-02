@@ -132,9 +132,14 @@
   let sampleMapper = null;
   function maskSample(type, value) {
     if (!sampleMapper) sampleMapper = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+    return maskSampleWith(sampleMapper, type, value);
+  }
+
+  /** 用指定的 mapper 生成预览假名（值清单要按执行顺序分配，必须用独立实例） */
+  function maskSampleWith(mm, type, value) {
     if (type === '影像/生物识别') return TYPE_RULE[type] ? '[已移除：生物识别/影像]' : '';
     if (type === '密钥/口令') return '***';
-    return sampleMapper.get(type, String(value).trim());
+    return mm.get(type, String(value).trim());
   }
 
   function confidenceOf(ratio) {
@@ -277,7 +282,22 @@
       const sampleVals = (type && samplesByType[type]) ? samplesByType[type] : [];
       const samples = sampleVals.map(function (v) { return maskSample(type, v); });
 
-      const est = scanned ? Math.round(hits * (totalRows / Math.max(scanned, 1))) : 0;
+      // v4.0 修复「预计命中 7 但只有 6 个值」+ 假名错位：
+      // 原来用 hits × (总行数/已扫描行) 放大估算，表格稀疏时严重失真
+      // （实测一列 6 个公司名、200 行空行 → 估成 202），
+      // 导致 ① 数字和值清单对不上 ② 按虚数分配假名序号，D4 本该「单位A」却成「单位B」。
+      // 现在：扫描完整表（SCAN_ROWS 足够覆盖常见报表）时直接用 hits 精确值；
+      //       只有行数真的超过 SCAN_ROWS 才按比例外推，且下限不低于已见命中数。
+      const whole = totalRows <= SCAN_ROWS;
+      const est = whole ? hits
+        : (scanned ? Math.max(hits, Math.round(hits * (totalRows / Math.max(scanned, 1)))) : 0);
+      // 值清单里的实际命中总数（不放大），用来跟 hits 交叉校验
+      const valueTotal = (function () {
+        let n = 0;
+        const vm = valueMapByType[type];
+        if (vm) vm.forEach(function (ve) { n += ve.count; });
+        return n;
+      })();
 
       fields.push({
         key: String(c),
@@ -287,28 +307,105 @@
         header: headerText,
         sample: samples[0] || '',
         samples: samples,
-        // 值级清单：每列命中的具体值（按次数降序）
+        // 值级清单：每列命中的具体值
         values: (function () {
           if (!type || !valueMapByType[type]) return [];
           const arr = [];
           valueMapByType[type].forEach(function (ve, v) {
-            arr.push({ original: v, masked: maskSample(type, v), count: ve.count, hits: ve.hits });
+            arr.push({ original: v, count: ve.count, hits: ve.hits });
           });
-          arr.sort(function (a, b) { return b.count - a.count; });
+          // v4.0：顺序必须与执行一致（按首次出现位置），否则预览的假名会错位。
+          // 例如标题行 A2 的「远拓精密制造股份有限公司」执行时最先被脱成单位A，
+          // 若这里按次数/插入顺序排，用户会看到 D4 预览为单位A 而实际是单位B。
+          arr.forEach(function (x) {
+            const h = (x.hits || [])[0] || {};
+            x._ord = (h.row == null ? 0 : h.row) * 1000 + (h.col == null ? 0 : h.col);
+          });
+          arr.sort(function (a, b) { return a._ord - b._ord; });
+          arr.forEach(function (x) { delete x._ord; });
+          // masked 预览留到所有值（含标题行归并）都齐了再统一生成，
+          // 否则这里排好序、外层再排一次，假名就和预览对不上了。
           return arr;
         })(),
         type: type || NO_MASK,
         suggested: type || NO_MASK,
         enabled: !!type,
-        hits: type ? Math.max(est, 0) : 0,
+        // 精确值优先：值清单里数出来的就是真实命中数
+        hits: type ? (valueTotal || Math.max(est, 0)) : 0,
         confidence: type ? confidence : 'none',
         source: source,
         ratio: Math.round(valueRatio * 100),
       });
     }
 
+    // v4.0 修复「标题行里的公司名没进值清单，导致值数少 1、假名整体错位」：
+    // 扫描主体从 bodyStart（表头之后）开始，但执行阶段**会处理表头之前的标题行**
+    // （如 A2「编制单位：远拓精密制造股份有限公司」→ 执行时脱成「单位A」）。
+    // 两边不对称 → 用户看到 6 个值、D4 却拿到「单位B」。
+    //
+    // 做法：把标题行当成"整行自由文本"跑一遍文本规则，命中归到**同类型的列**上
+    // （标题在 A2，但「远拓精密制造股份有限公司」是客户名称 → 归到 D 列的客户名称值清单）。
+    // 这样 D 列值清单变成 7 个，且第一个正是执行时先被处理的「单位A」，顺序对齐。
+    if (headerRow > 0 && fields.length) {
+      const byType = Object.create(null);
+      fields.forEach(function (f) {
+        if (f.type && f.type !== NO_MASK && f.type !== GENERIC && !byType[f.type]) byType[f.type] = f;
+      });
+      for (let r = 0; r < headerRow && r < rows.length; r++) {
+        const row = rows[r];
+        if (!row) continue;
+        row.forEach(function (cell) {
+          const line = String(cell == null ? '' : cell).trim();
+          if (!line) return;
+          const tmp = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+          processText(line, tmp);
+          tmp.records.forEach(function (rec) {
+            const f = byType[rec.type];
+            if (!f) return;                       // 该类型没有对应列 → 不归入（避免污染）
+            const cellRef = colLetter(rec_type_col(f)) + (r + 1);
+            let v = (f.values || []).filter(function (x) { return x.original === rec.original; })[0];
+            if (!v) {
+              v = { original: rec.original, masked: rec.masked, count: 0, hits: [] };
+              f.values.push(v);
+            }
+            if (v.count === 0) {
+              v.count = rec.count;
+              v.hits.push({
+                label: (sheetTag ? sheetTag + '!' : '') + cellRef,
+                row: r + 1, col: f.col, cell: cellRef,
+                sheet: sheetTag || undefined, inTitle: true,
+              });
+              f.hits += rec.count;
+            }
+          });
+        });
+      }
+    }
+
+    // v4.0 关键：值顺序必须**和执行顺序一致**，预览假名也要按同一顺序生成。
+    // 执行阶段按行从上到下处理（先标题行 A2，才是 D4/D5…），
+    // 假名（单位A/单位B…）就是按这个顺序分配的。
+    // 原来按次数降序排，次数都是 1 时顺序不定 → 用户看到「D4 是单位A」，
+    // 实际执行却是「A2=单位A、D4=单位B」，整体错位一格。
+    //
+    // 注意：这段必须在标题行归并**之后**、且对**所有表**都执行（含没有标题行的 CSV），
+    // 否则 masked 预览为空（ui-probe「值项带掩码预览」会失败）。
+    fields.forEach(function (f) {
+      if (!f.values || !f.values.length) return;
+      f.values.forEach(function (v) {
+        const h = (v.hits || [])[0] || {};
+        v._ord = (h.row == null ? 0 : h.row) * 1000 + (h.col == null ? 0 : h.col);
+      });
+      f.values.sort(function (a, b) { return a._ord - b._ord; });
+      f.values.forEach(function (v) { delete v._ord; });
+      const pm = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      f.values.forEach(function (v) { v.masked = maskSampleWith(pm, f.type, v.original); });
+    });
+
     return { headerRow: headerRow, colCount: colCount, fields: fields };
   }
+
+  function rec_type_col(f) { return f.col; }
 
   // ------------------------------------------------------------------ 文本类型识别
 

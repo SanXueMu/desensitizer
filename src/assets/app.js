@@ -207,15 +207,36 @@
       inp.setAttribute('aria-label', '文件名');
       row.appendChild(inp);
 
-      // 目录提示：浏览器不允许网页指定路径，如实说明，并给出"另存为"的方法
-      const where = document.createElement('p');
+      // v4.0：每次下载都**醒目提示**具体保存位置。
+      // 原来只是一行小灰字，用户容易忽略，事后找不到文件。
+      // 浏览器/桌面版拿不到绝对路径（安全限制），但可以给出确定的、可操作的答案。
+      const where = document.createElement('div');
       where.className = 'save-where';
-      where.textContent = '📁 保存位置：系统「下载」文件夹（浏览器决定，网页无法指定）';
+      const wIcon = document.createElement('span');
+      wIcon.className = 'save-where-icon';
+      wIcon.textContent = '📁';
+      const wBody = document.createElement('div');
+      wBody.className = 'save-where-body';
+      const wTitle = document.createElement('div');
+      wTitle.className = 'save-where-title';
+      wTitle.textContent = '文件将保存到「下载」文件夹';
+      const wPath = document.createElement('div');
+      wPath.className = 'save-where-path';
+      wPath.textContent = '下载 / ' + (inp.value || filename);
+      const wHow = document.createElement('div');
+      wHow.className = 'save-where-how';
+      wHow.textContent = '想存到别的位置：保存后在文件上右键选「另存为…」，' +
+        '或在浏览器设置里开启「下载前询问每个文件的保存位置」。';
+      wBody.appendChild(wTitle);
+      wBody.appendChild(wPath);
+      wBody.appendChild(wHow);
+      where.appendChild(wIcon);
+      where.appendChild(wBody);
 
-      const how = document.createElement('p');
-      how.className = 'save-how';
-      how.innerHTML = '如需存到其他位置，保存后在文件上右键选择「另存为…」，' +
-        '或在浏览器设置中开启「下载前询问每个文件的保存位置」。';
+      // 文件名改写时同步更新路径提示，避免用户改了名却看着旧路径
+      inp.addEventListener('input', function () {
+        wPath.textContent = '下载 / ' + (inp.value || filename);
+      });
 
       const acts = document.createElement('div');
       acts.className = 'save-acts';
@@ -256,7 +277,6 @@
       card.appendChild(tip);
       card.appendChild(row);
       card.appendChild(where);
-      card.appendChild(how);
       card.appendChild(acts);
       ov.appendChild(card);
       document.body.appendChild(ov);

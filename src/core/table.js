@@ -169,6 +169,18 @@
     }
 
     if (typeName === '客户名称') {
+      // v4.0 修复：用户把「东溪嘉顺汽车零部件有限公司」改成「东溪嘉顺汽车零部件」后，
+      // 整格分支直接 mapper.get(整段) 会**整格换成假名**，用户指定的那一段以外
+      // （剩下的「有限公司」）没能保留。必须先看有没有改写。
+      const ov = mapper && mapper.getOverride ? mapper.getOverride('客户名称', v) : null;
+      if (ov && ov !== v) {
+        const at = v.indexOf(ov);
+        if (at >= 0) {
+          return v.slice(0, at) + mapper.get('客户名称', ov) + v.slice(at + ov.length);
+        }
+        // 改写目标不在本格里（可能是另一个实体），退回通用正则
+        return processText(raw, mapper);
+      }
       // 整格就是一个机构名才假名化；带句读的（多机构混写）交给通用正则
       if (v.length >= 2 && v.length <= 60 && !/[，。；\n]/.test(v)) {
         return mapper.get('客户名称', v);
