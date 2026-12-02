@@ -47,9 +47,10 @@ if (!isWin) {
   console.log('       cargo tauri build');
   console.log('  4. 产物在 shell/src-tauri/target/release/bundle/nsis/*.exe');
   console.log('');
-  console.log('【方案 C】GitHub Actions（免费）');
-  console.log('  在 GitHub 建一个私有仓库，用 windows-latest runner，');
-  console.log('  构建完把 .exe 传到 GitLab Release。');
+  console.log('【方案 C】GitHub Actions（免费，推荐）');
+  console.log('  推 tag（如 v4.0.0）触发 .github/workflows/build-windows.yml，');
+  console.log('  自动在 windows-latest 上构建并创建 Release；');
+  console.log('  产物再上传到公司 nginx 分发目录。');
   process.exit(0);
 }
 
