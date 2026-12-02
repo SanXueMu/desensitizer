@@ -168,6 +168,33 @@
     return m ? Number(m[1]) : -1;
   }
 
+  // ------------------------------------------------------------ v4.1 位置描述
+
+  /** 1 基列号 → 列字母（1→A, 27→AA） */
+  function colName(n) {
+    let s = '';
+    let v = n;
+    while (v > 0) {
+      const r = (v - 1) % 26;
+      s = String.fromCharCode(65 + r) + s;
+      v = Math.floor((v - 1) / 26);
+    }
+    return s;
+  }
+
+  /** 单元格引用（行 1 基、列 1 基） */
+  function refOf(row, col) {
+    if (row < 0 || col < 1) return '';
+    return colName(col) + row;
+  }
+
+  /** 展示用位置：工作表!单元格（工作表名为空时只显示单元格） */
+  function cellLoc(sheetName, row, col) {
+    const ref = refOf(row, col);
+    if (!ref) return sheetName ? sheetName : '';
+    return sheetName ? sheetName + '!' + ref : ref;
+  }
+
   // ------------------------------------------------------------ 表头定位
 
   const NUMERIC_TYPES = new Set(['身份证号', '手机号', '银行卡号']);
@@ -214,6 +241,9 @@
   // ------------------------------------------------------------ 工作表处理
 
   function processSheetXml(xml, shared, mapper, opts) {
+    opts = opts || {};
+    // v4.1：位置信息用——把 sheet 名带进来，命中时记「工作表!单元格」
+    const sheetName = opts.sheetName || '';
     const cells = scanCells(xml);
     const out0 = { xml: xml, changed: 0, typedCount: 0, bioCount: 0, hasHeader: false, classified: false };
     if (!cells.length) return out0;
@@ -279,8 +309,9 @@
         if (!/[\u4e00-\u9fa5A-Za-z0-9@.]/.test(it.text)) continue;
         // v3.5：用户没勾任何类型时标题行走通用文本规则（同 table.js）：
         // 标题行是自由文本、不在"确认字段"清单里，"编制单位：XX公司"不该漏脱
-        const masked = (planTypes && planTypes.size) ? processText(it.text, mapper, { types: planTypes })
-          : processText(it.text, mapper);
+        const loc = { label: cellLoc(sheetName, it.row, it.col), row: it.row, col: it.col, cell: refOf(it.row, it.col) };
+        const masked = (planTypes && planTypes.size) ? processText(it.text, mapper, { types: planTypes, loc: loc })
+          : processText(it.text, mapper, { loc: loc });
         if (masked !== it.text) {
           edits.push({ start: it.cell.start, end: it.cell.end, repl: makeCell(it.cell.attrs, masked) });
           changed += 1;
@@ -310,7 +341,8 @@
         if (masked === raw) continue;
       } else {
         if (!/[\u4e00-\u9fa5A-Za-z0-9@.]/.test(it.text)) continue;
-        masked = (isBlank || t === GENERIC) ? processText(it.text, mapper) : maskCell(t, it.text, mapper);
+        const loc2 = { label: cellLoc(sheetName, it.row, it.col), row: it.row, col: it.col, cell: refOf(it.row, it.col) };
+        masked = (isBlank || t === GENERIC) ? processText(it.text, mapper, { loc: loc2 }) : maskCell(t, it.text, mapper);
         if (masked === it.text) continue;
       }
 
@@ -402,7 +434,10 @@
     for (let i = 0; i < decoded.length; i++) {
       const d = decoded[i];
       const sheetPlan = opts.sheetPlans ? opts.sheetPlans[d.name] : null;
-      const res = processSheetXml(d.xml, shared, mapper, { plan: sheetPlan });
+      const res = processSheetXml(d.xml, shared, mapper, {
+        plan: sheetPlan,
+        sheetName: d.name.replace(/^.*\//, '').replace(/\.xml$/i, ''),
+      });
       totalCells += res.changed;
       sheetDetails.push({ name: d.name.replace(/^.*\//, ''), changed: res.changed });
       typedTotal += res.typedCount;

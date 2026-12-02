@@ -143,7 +143,7 @@
    * @param {object} mapper
    * @param {Set<string>|null} types
    */
-  function maskParagraph(pXml, mapper, types) {
+  function maskParagraph(pXml, mapper, types, paraNo) {
     const nodes = textNodes(pXml);
     if (!nodes.length) return null;
 
@@ -154,7 +154,10 @@
     }
     if (!full.trim()) return null;
 
-    const masked = processText(full, mapper, types ? { types: types } : undefined);
+    // v4.1：带段落号，映射表显示「第 N 段」
+    const loc = paraNo ? { label: '第 ' + paraNo + ' 段' } : undefined;
+    const opt = types ? { types: types, loc: loc } : { loc: loc };
+    const masked = processText(full, mapper, opt);
     if (masked === full) return null;
 
     // ---- 公共前缀 / 公共后缀，得到改动区间 [p, q) 与新文本 middle ----
@@ -217,7 +220,7 @@
 
     eachParagraph(xml, function (start, end) {
       total += 1;
-      const masked = maskParagraph(xml.slice(start, end), mapper, types);
+      const masked = maskParagraph(xml.slice(start, end), mapper, types, total);
       if (masked === null) return;
       out += xml.slice(last, start) + masked;
       last = end;

@@ -347,6 +347,120 @@
     btn.focus();
   }
 
+  /**
+   * askText —— 自建文本输入弹层，替代 window.prompt
+   *
+   * 为什么不用 prompt：Tauri 的 WKWebView / WebView2 默认**不实现** window.prompt，
+   * 调用后静默返回 null，界面上表现为「点了按钮没反应」。alert 同理。
+   * 所以凡是要用户输入的地方，一律走这个自建弹层。
+   *
+   * @param {{title:string, label?:string, value?:string, hint?:string,
+   *          okText?:string, cancelText?:string}} opt
+   * @returns {Promise<string|null>} 确认返回输入值（已 trim），取消返回 null
+   */
+  function askText(opt) {
+    return new Promise(function (resolve) {
+      const prev = document.getElementById('askOverlay');
+      if (prev) prev.remove();
+
+      const ov = document.createElement('div');
+      ov.id = 'askOverlay';
+      ov.className = 'block-overlay';
+
+      const card = document.createElement('div');
+      card.className = 'ask-card';
+
+      const h = document.createElement('h2');
+      h.className = 'ask-title';
+      h.textContent = opt.title || '请输入';
+      card.appendChild(h);
+
+      if (opt.label) {
+        const lb = document.createElement('p');
+        lb.className = 'ask-label';
+        lb.textContent = opt.label;
+        card.appendChild(lb);
+      }
+
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'ask-input';
+      inp.value = opt.value == null ? '' : String(opt.value);
+      card.appendChild(inp);
+
+      if (opt.hint) {
+        const ht = document.createElement('p');
+        ht.className = 'ask-hint';
+        ht.textContent = opt.hint;
+        card.appendChild(ht);
+      }
+
+      const acts = document.createElement('div');
+      acts.className = 'ask-acts';
+
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'ask-btn ask-btn-ghost';
+      cancel.textContent = opt.cancelText || '取消';
+
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'ask-btn ask-btn-primary';
+      ok.textContent = opt.okText || '确定';
+
+      function close(val) {
+        document.removeEventListener('keydown', onKey);
+        ov.remove();
+        resolve(val);
+      }
+      function doOk() { close(inp.value.trim()); }
+      function doCancel() { close(null); }
+
+      cancel.addEventListener('click', doCancel);
+      ok.addEventListener('click', doOk);
+      // 点遮罩空白处取消（点卡片内部不触发）
+      ov.addEventListener('mousedown', function (e) { if (e.target === ov) doCancel(); });
+
+      function onKey(e) {
+        if (e.key === 'Escape') { e.preventDefault(); doCancel(); }
+        else if (e.key === 'Enter') { e.preventDefault(); doOk(); }
+      }
+      document.addEventListener('keydown', onKey);
+
+      acts.appendChild(cancel);
+      acts.appendChild(ok);
+      card.appendChild(acts);
+
+      ov.appendChild(card);
+      document.body.appendChild(ov);
+      inp.focus();
+      inp.select();
+    });
+  }
+
+  /**
+   * toastErr —— 轻量错误提示（替代 alert）
+   *
+   * alert 在 Tauri 的 WKWebView / WebView2 里同样不可用（静默丢弃），
+   * 所以错误提示走自绘 toast，5 秒后自动消失，可点关闭。
+   */
+  function toastErr(msg) {
+    const t = document.createElement('div');
+    t.className = 'toast-err';
+    const txt = document.createElement('span');
+    txt.className = 'toast-txt';
+    txt.textContent = String(msg == null ? '操作失败' : msg);
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'toast-x';
+    x.textContent = '×';
+    x.addEventListener('click', function () { t.remove(); });
+    t.appendChild(txt);
+    t.appendChild(x);
+    document.body.appendChild(t);
+    setTimeout(function () { t.remove(); }, 5000);
+  }
+
   // ------------------------------------------------------------------ 工作区子标签
   // v3.6：原先一条长页面拆成 文件 / 字段确认 / 结果 / 规则说明 四个子标签，
   // 每一步只看当前需要的内容，不用来回滚动。setStep 保留原语义（1/2/3），
@@ -1181,6 +1295,22 @@
 
           // v4.0：手工修正识别值——识别不可能百分百准（如整段被当成客户名），
           // 让用户点这里把「真正要脱敏的那一段」写出来。
+          // v4.1：位置展开按钮——点开看这个值出现在哪几处，并能逐处决定脱不脱
+          if (v.hits && v.hits.length) {
+            const lo = document.createElement('button');
+            lo.type = 'button';
+            lo.className = 'valloc' + (v._openLoc ? ' is-on' : '');
+            lo.textContent = '位置(' + v.hits.length + ')';
+            lo.title = '查看这个值出现在哪几处，可逐处单独保留';
+            lo.addEventListener('click', function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              v._openLoc = !v._openLoc;
+              refreshFileBlock(it);
+            });
+            row.appendChild(lo);
+          }
+
           const ed = document.createElement('button');
           ed.type = 'button';
           ed.className = 'valedit' + (v.override ? ' is-set' : '');
@@ -1192,20 +1322,57 @@
             ev.preventDefault();
             ev.stopPropagation();
             const cur = v.override || v.original;
-            const next = window.prompt(
-              '原始识别值：' + v.original + '\n\n' +
-              '请填写其中**真正需要脱敏的那一段**（留空恢复为整个值）：',
-              cur
-            );
-            if (next === null) return;
-            const val = next.trim();
-            if (!val || val === v.original) delete v.override;
-            else v.override = val;
-            refreshFileBlock(it);
+            askText({
+              title: '手工修正脱敏范围',
+              label: '识别值：' + v.original,
+              value: cur,
+              hint: '填写其中**真正需要脱敏的那一段**；留空或保持原样则恢复为整个值。',
+              okText: '确定'
+            }).then(function (next) {
+              if (next === null) return;
+              const val = next.trim();
+              if (!val || val === v.original) delete v.override;
+              else v.override = val;
+              refreshFileBlock(it);
+            });
           });
           row.appendChild(ed);
 
           ul.appendChild(row);
+
+          // v4.1：展开的位置明细——逐个位置一行，可单独保留/脱敏
+          if (v._openLoc && v.hits && v.hits.length) {
+            const locRow = document.createElement('div');
+            locRow.className = 'loclist';
+            const hdr = document.createElement('div');
+            hdr.className = 'lochead';
+            hdr.textContent = '出现在以下 ' + v.hits.length + ' 处（可单独选择保留原文）';
+            locRow.appendChild(hdr);
+            v.hits.forEach(function (h, hi) {
+              const lr = document.createElement('label');
+              lr.className = 'locitem';
+              const lcb = document.createElement('input');
+              lcb.type = 'checkbox';
+              // 默认脱；勾掉 = 这一处保留原文
+              lcb.checked = !(v.offHits && v.offHits[hi]);
+              lcb.addEventListener('change', function () {
+                // 只记状态，真正注入 mapper 在执行阶段（applyRun）统一做，
+                // 因为确认页渲染时 mapper 还没创建。
+                if (!v.offHits) v.offHits = {};
+                if (lcb.checked) delete v.offHits[hi];
+                else v.offHits[hi] = true;
+                lr.classList.toggle('is-off', !lcb.checked);
+              });
+              const lt = document.createElement('span');
+              lt.className = 'loclab';
+              lt.textContent = h.label || ('第 ' + (hi + 1) + ' 处');
+              if (h.file) lt.title = h.file;
+              lr.appendChild(lcb);
+              lr.appendChild(lt);
+              locRow.appendChild(lr);
+            });
+            ul.appendChild(locRow);
+          }
         });
         wrap2.appendChild(ul);
         vtd.appendChild(wrap2);
@@ -1606,13 +1773,20 @@
     // v3.8 值级选择：把用户在确认页勾掉的具体值注入 mapper，
     // get() 遇到它们会原样返回，配合 text.js 的占位保护，保证"勾掉就是真不脱"。
     // v4.0：同时注入手工改写（v.override）——用户指定只脱敏其中某一段。
-    let nSkip = 0, nEdit = 0;
+    let nSkip = 0, nEdit = 0, nHitSkip = 0;
     targets.forEach(function (it) {
       sheetsOf(it).forEach(function (sh) {
         sh.fields.forEach(function (f) {
           if (!f.values || !f.values.length) return;
           f.values.forEach(function (v) {
             if (v.off) { mapper.skipValue(f.type, v.original); nSkip += 1; }
+            // v4.1：逐处跳过——同一值只有部分位置不脱
+            if (v.offHits) {
+              Object.keys(v.offHits).forEach(function (hi) {
+                mapper.skipHit(f.type, v.original, Number(hi));
+                nHitSkip += 1;
+              });
+            }
             if (v.override) {
               mapper.setOverride(f.type, v.original, v.override);
               nEdit += 1;
@@ -1623,6 +1797,7 @@
     });
     if (nSkip) console.log('[脱敏] 按用户选择跳过 ' + nSkip + ' 个具体值');
     if (nEdit) console.log('[脱敏] 按用户改写 ' + nEdit + ' 个具体值');
+    if (nHitSkip) console.log('[脱敏] 按位置保留 ' + nHitSkip + ' 处');
     state.mapper = mapper;
 
     const t0 = Date.now();
@@ -1954,7 +2129,7 @@
       const html = await auditHtml(state.mapper);
       saveBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), '脱敏审计报告_' + stamp() + '.html');
     } catch (e) {
-      alert('审计报告生成失败：' + ((e && e.message) || e));
+      toastErr('审计报告生成失败：' + ((e && e.message) || e));
     } finally {
       el.btnAudit.textContent = old;
       el.btnAudit.disabled = false;
@@ -2105,7 +2280,7 @@
       const bytes = await DZ.createZip(entries);
       saveBlob(new Blob([bytes], { type: 'application/zip' }), '脱敏结果_' + stamp() + '.zip');
     } catch (e) {
-      alert('打包失败：' + ((e && e.message) || e));
+      toastErr('打包失败：' + ((e && e.message) || e));
     } finally {
       el.btnDlSelected.textContent = old;
       updateDlBar();
@@ -2148,7 +2323,7 @@
       const bytes = await DZ.createZip(entries);
       saveBlob(new Blob([bytes], { type: 'application/zip' }), '脱敏结果_' + stamp() + '.zip');
     } catch (e) {
-      alert('打包失败：' + ((e && e.message) || e));
+      toastErr('打包失败：' + ((e && e.message) || e));
     } finally {
       el.btnZip.textContent = old;
       updateDlBar();

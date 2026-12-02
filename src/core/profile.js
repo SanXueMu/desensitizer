@@ -197,8 +197,12 @@
           const arr = samplesByType[t] || (samplesByType[t] = []);
           if (arr.length < SAMPLE_MAX) arr.push(v);
           // v3.8 值级选择：列里每个不同的值都要记（含次数），供确认页逐项勾选
+          // v4.1：每个值记次数 + 出现位置（行号，UI 显示「第 12 行」并支持逐处开关）
           const vmap = valueMapByType[t] || (valueMapByType[t] = new Map());
-          vmap.set(v, (vmap.get(v) || 0) + 1);
+          let ve = vmap.get(v);
+          if (!ve) { ve = { count: 0, hits: [] }; vmap.set(v, ve); }
+          ve.count += 1;
+          if (ve.hits.length < 200) ve.hits.push({ label: '第 ' + (r + 1) + ' 行', row: r + 1 });
         } else if (isPlainValue(stripTail(v))) {
           plain += 1;
         }
@@ -262,8 +266,8 @@
         values: (function () {
           if (!type || !valueMapByType[type]) return [];
           const arr = [];
-          valueMapByType[type].forEach(function (n, v) {
-            arr.push({ original: v, masked: maskSample(type, v), count: n });
+          valueMapByType[type].forEach(function (ve, v) {
+            arr.push({ original: v, masked: maskSample(type, v), count: ve.count, hits: ve.hits });
           });
           arr.sort(function (a, b) { return b.count - a.count; });
           return arr;
@@ -305,7 +309,15 @@
         }
         // 完整值清单（对密钥类不收集原文，避免把口令明文带到界面/报告里）
         // 同一原文在多处出现时 records 已按 key 合并，这里直接推入即可
-        e.values.push({ original: rec.original, masked: rec.masked, count: rec.count });
+        // v4.1：同时带上每次命中的位置，UI 可展开看「出现在哪」并逐处开关
+        e.values.push({
+          original: rec.original,
+          masked: rec.masked,
+          count: rec.count,
+          hits: (rec.hits || []).map(function (h) {
+            return { label: h.label || '', file: h.file || '', page: h.page, off: !!h.off };
+          }),
+        });
       }
     });
     // 出现次数多的排前面，用户最先看到最要紧的

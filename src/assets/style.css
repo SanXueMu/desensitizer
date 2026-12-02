@@ -990,3 +990,159 @@ tr.valrow > td { padding: 0 !important; background: #fbfcfd; border-top: 0; }
   opacity: 1; color: #7a4a00; border-color: #e0b060; background: #fff6e5;
 }
 .valitem.is-off .valedit { opacity: .35; }
+
+/* ---------- askText：通用文本输入弹层（替代 Tauri 不支持的 window.prompt） ---------- */
+.ask-card {
+  width: min(480px, 92vw);
+  background: var(--card);
+  border-radius: 14px;
+  padding: 22px 24px 18px;
+  box-shadow: 0 12px 40px rgba(32, 36, 80, .18);
+}
+.ask-title {
+  margin: 0 0 12px;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--text);
+}
+.ask-label {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.6;
+  word-break: break-all;
+}
+.ask-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  outline: none;
+}
+.ask-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(32, 36, 80, .10);
+}
+.ask-hint {
+  margin: 9px 0 0;
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 1.6;
+}
+.ask-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+.ask-btn {
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background .15s, border-color .15s;
+}
+.ask-btn-ghost {
+  background: #fff;
+  border-color: var(--line-2);
+  color: var(--text-2);
+}
+.ask-btn-ghost:hover { border-color: var(--text-3); color: var(--text); }
+.ask-btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+.ask-btn-primary:hover { background: var(--accent-dark); }
+.ask-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- toastErr：轻量错误提示（替代 Tauri 不支持的 alert） ---------- */
+.toast-err {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 9999;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(560px, 90vw);
+  padding: 11px 14px;
+  background: #fef3f2;
+  border: 1px solid #f3c9c6;
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(180, 35, 24, .12);
+  animation: toast-in .18s ease-out;
+}
+.toast-txt {
+  font-size: 13px;
+  line-height: 1.55;
+  color: #912018;
+  word-break: break-all;
+}
+.toast-x {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+  background: none;
+  border: 0;
+  color: #b42318;
+  opacity: .6;
+  cursor: pointer;
+}
+.toast-x:hover { opacity: 1; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* ---------- v4.1：值的位置明细（可逐处决定脱/不脱） ---------- */
+.valloc {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line-2);
+  background: #fff;
+  color: var(--text-3);
+  cursor: pointer;
+  opacity: .85;
+  transition: color .15s, border-color .15s, opacity .15s;
+}
+.valloc:hover { opacity: 1; color: var(--accent); border-color: var(--accent); }
+.valloc.is-on { color: var(--accent); border-color: var(--accent); background: var(--accent-weak); opacity: 1; }
+
+.loclist {
+  grid-column: 1 / -1;
+  margin: 2px 0 8px 22px;
+  padding: 8px 10px;
+  background: #fbfcfe;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.lochead {
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-bottom: 6px;
+}
+.locitem {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.locitem input { margin: 0; flex: 0 0 auto; }
+.locitem.is-off .loclab { text-decoration: line-through; color: var(--text-3); opacity: .7; }
+.loclab { word-break: break-all; }

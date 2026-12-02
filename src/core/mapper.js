@@ -119,6 +119,13 @@
     // v3.8：值级脱敏选择。用户可以在确认页勾掉某个具体值（如"这家客户名称不用脱"），
     // 这里记 "类型\u0000原文" 的集合，get() 命中时直接返回原文、不生成假名。
     this.skipValues = new Set();
+    // v4.1：逐处跳过。key = type\0original\0序号，序号 = 该值第几次出现（0 基）。
+    // 与 skipValues 的区别：skipValues 作用于整个值（所有出现都保留），
+    // skipHits 只作用于某一次出现，用于「同一手机号只脱其中两处」这类需求。
+    this.skipHits = new Set();
+    // v4.1：记录当前 processText 正在处理的位置（由 pipeline 每段设置），
+    // get() 命中时写进 hit。null 表示不记录位置（纯文本拼接等无坐标场景）。
+    this.currentLoc = null;
     // v4.0：用户手工改写识别出的值。
     // 识别不可能百分百准（如「采购钢材-澜州博越电子科技有限公司」整体被吃成客户名），
     // 允许用户在确认页把「原文」改成他要脱敏的那一段。
@@ -172,6 +179,38 @@
     }
 
     /**
+     * 记录一次命中位置（v4.1）。
+     *
+     * 为什么需要：用户要求「看到每个具体值出现在哪（PDF 第几页 / Excel 哪个单元格 /
+     * Word 第几段 / TXT 第几行），并能**逐处**决定脱不脱」。
+     * 同一个手机号可能出现 3 次，用户可能只想脱其中 2 处——只按「值」跳过做不到，
+     * 必须精确到「第几次出现」。所以每次 get() 命中都追加一条 hit。
+     *
+     * @param {object} rec 记录
+     * @param {object|string} loc 位置描述（由调用方按格式给出）
+     * @returns {number} 本次命中的序号（0 基，即 rec.hits 下标）
+     */
+    _hit(rec, loc) {
+      if (!rec.hits) rec.hits = [];
+      const idx = rec.hits.length;
+      if (loc) {
+        rec.hits.push({
+          // 位置统一存成字符串，UI 直接展示；结构化字段保留以便将来跳转
+          label: typeof loc === 'string' ? loc : (loc.label || ''),
+          page: loc && typeof loc === 'object' ? loc.page : undefined,
+          row: loc && typeof loc === 'object' ? loc.row : undefined,
+          col: loc && typeof loc === 'object' ? loc.col : undefined,
+          cell: loc && typeof loc === 'object' ? loc.cell : undefined,
+          file: this.currentFile || '',
+          off: !!(loc && typeof loc === 'object' && loc.off),
+        });
+      } else {
+        rec.hits.push({ label: '', file: this.currentFile || '', off: false });
+      }
+      return idx;
+    }
+
+    /**
      * 标记某类型下的某个具体值"不脱敏"（值级选择，v3.8）。
      * 命中后 get() 原样返回，映射表也不记录。
      */
@@ -183,6 +222,32 @@
     /** 某具体值是否已被用户勾掉 */
     isSkipped(typeName, original) {
       return this.skipValues.has(Mapper.key(typeName, original));
+    }
+
+    /**
+     * 逐处跳过（v4.1）：把某值第 n 次出现单独设为"保留原文"。
+     *
+     * key 用 type\0original\0序号。序号由 mapper 内部按出现顺序自增，
+     * 与 rec.hits 的下标一致——UI 展示的就是这个顺序，所见即所控。
+     *
+     * @param {string} typeName
+     * @param {string} original
+     * @param {number} idx 第几次出现（0 基）
+     */
+    skipHit(typeName, original, idx) {
+      this.skipHits.add(Mapper.key(typeName, original) + '\u0000' + idx);
+      return this;
+    }
+
+    /** 取消逐处跳过 */
+    unskipHit(typeName, original, idx) {
+      this.skipHits.delete(Mapper.key(typeName, original) + '\u0000' + idx);
+      return this;
+    }
+
+    /** 某值第 n 次出现是否被逐处跳过 */
+    isHitSkipped(typeName, original, idx) {
+      return this.skipHits.has(Mapper.key(typeName, original) + '\u0000' + idx);
     }
 
     /**
@@ -249,22 +314,38 @@
       if (this.skipValues.has(Mapper.key(typeName, original))) return original;
       const k = Mapper.key(typeName, original);
       const rec = this.records.get(k);
-      if (rec) return this._touch(rec);
+
+      // v4.1：逐处跳过——按「第几次出现」决定这一处保不保留。
+      // 注意必须用 rec.hits.length 取当前序号，且**无论保留与否都要记一条 hit**，
+      // 否则跳过的那处不占号，后续序号会错位（UI 上点第 3 处却脱了第 4 处）。
+      const hitIdx = rec ? (rec.hits ? rec.hits.length : 0) : 0;
+      if (this.skipHits.has(k + '\u0000' + hitIdx)) {
+        if (rec) this._hit(rec, this.currentLoc);
+        return original;
+      }
+
+      if (rec) {
+        this._hit(rec, this.currentLoc);
+        return this._touch(rec);
+      }
 
       const masked = this.build(typeName, original);
-      this.records.set(k, {
+      const newRec = {
         type: typeName,
         original: original,
         masked: masked,
-        count: 1,
+        count: 0,                      // 由 _hit/_touch 递增，保证 hits 与 count 同步
         rule: TYPE_RULE[typeName] || '',
         cat: TYPE_CAT[typeName] || 0,
         level: TYPE_LEVEL[typeName] || '',
         files: this.currentFile ? [this.currentFile] : [],
+        hits: [],                      // v4.1：每次命中的位置
         // 审计需要知道这行被人工改写/限定过，否则「原始值」列会让用户困惑
         note: this.overrideValues.has(k) ? '仅脱敏其中：' + this.overrideValues.get(k) : '',
-      });
-      return masked;
+      };
+      this.records.set(k, newRec);
+      this._hit(newRec, this.currentLoc);
+      return this._touch(newRec);
     }
 
     /**
@@ -276,20 +357,37 @@
      * @param {string} masked
      * @returns {string} 传入的 masked
      */
-    recordMasked(typeName, original, masked) {
+    recordMasked(typeName, original, masked, locLabel) {
       const k = Mapper.key(typeName, original);
       const rec = this.records.get(k);
-      if (rec) { rec.count += 1; return rec.masked; }
-      this.records.set(k, {
+      const mkLoc = () => {
+        if (!locLabel) return { label: '', file: this.currentFile || '', off: false };
+        return {
+          label: locLabel,
+          file: this.currentFile || '',
+          off: false,
+          page: (function () { const m = /第\s*(\d+)\s*页/.exec(locLabel); return m ? Number(m[1]) : undefined; })(),
+        };
+      };
+      if (rec) {
+        rec.count += 1;
+        this._hit(rec, mkLoc());
+        return rec.masked;
+      }
+      const newRec = {
         type: typeName,
         original: original,
         masked: masked,
-        count: 1,
+        count: 0,
         rule: TYPE_RULE[typeName] || '',
         cat: TYPE_CAT[typeName] || 0,
         level: TYPE_LEVEL[typeName] || '',
         files: this.currentFile ? [this.currentFile] : [],
-      });
+        hits: [],
+      };
+      this.records.set(k, newRec);
+      this._hit(newRec, mkLoc());
+      newRec.count += 1;
       return masked;
     }
 

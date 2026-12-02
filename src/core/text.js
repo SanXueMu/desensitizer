@@ -91,6 +91,12 @@
     if (!text) return text;
     opt = opt || {};
 
+    // v4.1：把本次调用的位置传给 mapper，get() 命中时写进该值的 hits，
+    // UI 据此展示「这个手机号出现在第 3 页第 12 行」并支持逐处开关。
+    // 处理完必须还原，否则同一 mapper 后续处理的段落会串位置。
+    const prevLoc = mapper ? mapper.currentLoc : null;
+    if (mapper && opt.loc !== undefined) mapper.currentLoc = opt.loc;
+
     // v3.0：types 为 null 表示"全部类型都跑"；给了数组/Set 就只跑勾选的那些
     const types = opt.types
       ? (opt.types instanceof Set ? opt.types : new Set(opt.types))
@@ -246,7 +252,9 @@
     // 是否替换由 mapper.geoCity / geoProvince 决定（pipeline 按字段配置设置）
     s = mapper.maskGeo(s);
 
-    return restore(s, guarded.saved);
+    const result = restore(s, guarded.saved);
+    if (mapper) mapper.currentLoc = prevLoc;   // v4.1：还原位置，避免串到下一次调用
+    return result;
   }
 
   return { processText: processText, protect: protect, restore: restore };

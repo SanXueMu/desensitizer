@@ -548,11 +548,12 @@
         // 才会回调 onReplaced —— 字体缺字形时替换会失败，那种情况不能记账，
         // 否则会出现"映射表说有 1 处替换、文件里其实没变"的审计谎言。
         const pending = [];
-        const red = await pdfRedactMod.redactPdf(bytes, function (text) {
+        const red = await pdfRedactMod.redactPdf(bytes, function (text, font, pageNo) {
           const r = pdfMaskMod.maskText(text, { types: typesArr });
           if (!r.hits.length) return null;
           const md5 = text + '\u0000' + r.text;
-          pending.push({ key: md5, hits: r.hits, before: text, after: r.text });
+          // v4.1：带上页码，onReplaced 时写进映射表的 hits，UI 显示「第 3 页」
+          pending.push({ key: md5, hits: r.hits, before: text, after: r.text, page: pageNo });
           return r.text;
         }, {
           onReplaced: function (before, after) {
@@ -560,7 +561,9 @@
             const idx = pending.findIndex(function (x) { return x.key === key; });
             if (idx < 0) return;
             const p = pending.splice(idx, 1)[0];
-            for (const h of p.hits) mapper.recordMasked(h.type, h.original, h.masked);
+            for (const h of p.hits) {
+              mapper.recordMasked(h.type, h.original, h.masked, p.page ? '第 ' + p.page + ' 页' : '');
+            }
           },
           // 中文类（姓名/地址/单位/省市）：掩码做不了，改用遮盖
           coverRanges: function (pageNo, pageText) {
@@ -593,7 +596,7 @@
         // 遮盖也要计入审计：不然审计报告写"0 命中"而文件里明明盖了 1977 处
         if (red.coveredDetails) {
           for (const d of red.coveredDetails) {
-            mapper.recordMasked(d.type || '客户名称', d.text, '█（遮盖）');
+            mapper.recordMasked(d.type || '客户名称', d.text, '█（遮盖）', d.page ? '第 ' + d.page + ' 页' : '');
           }
         }
 
@@ -727,7 +730,19 @@
         onProgress && onProgress(0.2, '读取');
         const text = await readAllText(file, encoding);
         onProgress && onProgress(0.5, '脱敏');
-        const out = textMod.processText(text, mapper, textOpt);
+        // v4.1：纯文本按行号定位。先按行切分，每行单独处理并带行号，
+        // 这样映射表能显示「第 12 行」。行数过多时退回整文处理（避免性能问题）。
+        const textLines = text.split('\n');
+        let out;
+        if (textLines.length <= 20000) {
+          out = textLines.map(function (ln, i) {
+            if (!ln) return ln;
+            const o = Object.assign({}, textOpt, { loc: { label: '第 ' + (i + 1) + ' 行' } });
+            return textMod.processText(ln, mapper, o);
+          }).join('\n');
+        } else {
+          out = textMod.processText(text, mapper, textOpt);
+        }
         blob = new Blob([out], { type: MIME.text });
         if (plan && plan.types) notes.push('按字段配置脱敏 ' + plan.types.length + ' 类');
         onProgress && onProgress(1);

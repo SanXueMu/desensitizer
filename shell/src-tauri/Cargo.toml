@@ -1,6 +1,6 @@
 [package]
 name = "desensitizer"
-version = "4.0.0"
+version = "4.1.0"
 description = "脱敏工具 —— 本地文件脱敏（Windows / macOS）"
 authors = ["脱敏工具项目组"]
 edition = "2021"

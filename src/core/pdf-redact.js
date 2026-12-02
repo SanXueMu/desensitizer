@@ -343,7 +343,10 @@
             pageBytes = cov.bytes;
             pageCovered = cov.covered;
             totalCovered += cov.covered;
-            coveredDetails.push.apply(coveredDetails, cov.details);
+            // v4.1：details 补页码，映射表要显示每处遮盖在第几页
+            (cov.details || []).forEach(function (d) {
+              coveredDetails.push({ type: d.type, text: d.text, page: d.page || (p + 1) });
+            });
           }
         }
 
