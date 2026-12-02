@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "脱敏工具",
-  "mainBinaryName": "Desensitizer",
   "version": "4.0.0",
   "identifier": "com.desensitizer.tool",
   "build": {

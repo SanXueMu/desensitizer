@@ -137,16 +137,22 @@ jobs:
         # 但显式指定更快、日志更干净，也避免将来配置变动带来的意外。
         run: cargo tauri build --bundles nsis
 
-      - name: 定位产物
+      - name: 定位产物并重命名
         id: find
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Path "shell/src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
           if (-not $exe) { throw "没找到 exe 产物" }
-          Write-Host "找到：$($exe.FullName)"
-          Write-Host "大小：$([math]::Round($exe.Length/1MB,2)) MB"
-          echo "path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
-          echo "name=$($exe.Name)" >> $env:GITHUB_OUTPUT
+          # NSIS 打包器会把 productName 里的中文字符过滤掉（变成 _4.0.0_x64-setup.exe），
+          # 所以这里按 src/version.json 重命名为「脱敏工具_<版本>_x64-setup.exe」
+          $ver = (Get-Content src/version.json -Raw | ConvertFrom-Json).version
+          $newName = "脱敏工具_${ver}_x64-setup.exe"
+          $newPath = Join-Path $exe.DirectoryName $newName
+          Move-Item -Path $exe.FullName -Destination $newPath -Force
+          Write-Host "找到：$newPath"
+          Write-Host "大小：$([math]::Round((Get-Item $newPath).Length/1MB,2)) MB"
+          echo "path=$newPath" >> $env:GITHUB_OUTPUT
+          echo "name=$newName" >> $env:GITHUB_OUTPUT
 
       - name: 计算 SHA-256
         id: hash
