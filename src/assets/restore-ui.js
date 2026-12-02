@@ -423,7 +423,15 @@
         const badge = document.createElement('span');
         badge.className = 'cov ' + covClass(it.coverage);
         badge.textContent = '匹配 ' + pct + '%';
-        badge.title = '可还原条目命中 ' + it.hitEntries + ' / ' + it.total;
+        if (pct === 0) {
+          // 0% 多半是传错了文件（例如传了已经还原过的产物、或别的批次），
+          // 直接说清楚，避免用户以为功能坏了。
+          badge.title = '这个文件里没有可还原的内容。' +
+            '如果你上传的是"已还原"的文件，它已经是原文，不需要再还原；' +
+            '请上传脱敏后的文件 + 对应的脱敏对应关系表。';
+        } else {
+          badge.title = '可还原条目命中 ' + it.hitEntries + ' / ' + it.total;
+        }
         side.appendChild(badge);
       }
 
@@ -734,7 +742,8 @@
     el.report.hidden = false;
     el.reportHint.textContent = totalHits
       ? '共还原 ' + totalHits + ' 处'
-      : '未发生替换，请检查映射表与文件是否属于同一批';
+      : '未发生替换：文件里没有找到对应关系表中的脱敏值。' +
+        '常见原因：① 传的是已经还原过的文件；② 映射表与文件不是同一批；③ 传错了文件。';
 
     el.stats.innerHTML = '';
     addStat('处理文件', okList.length + (badList.length ? '（失败 ' + badList.length + '）' : ''));
