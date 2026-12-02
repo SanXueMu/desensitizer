@@ -951,6 +951,8 @@ function newMapper(opts) { return new Mapper(opts || {}); }
     const doc = [ORG, ORG, ORG].join('\n');
 
     // ① 只改第 1 处和第 3 处，第 2 处走默认假名
+    //    位置级「改」的语义：replacement = 这一处真正要脱的那一段，
+    //    第 4 个参数 masked 显式给出时才用它，否则自动生成。
     {
       const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
       m.setHitOverride('客户名称', ORG, 0, ORG, '客户甲');
@@ -972,7 +974,7 @@ function newMapper(opts) { return new Mapper(opts || {}); }
 
     // ③ 只改一处，其余保持原样（不脱）
     {
-      const m = Mapper.prototype && new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
       m.skipHit('客户名称', ORG, 1);
       m.skipHit('客户名称', ORG, 2);
       m.setHitOverride('客户名称', ORG, 0, ORG, '仅此处');
@@ -995,14 +997,18 @@ function newMapper(opts) { return new Mapper(opts || {}); }
       const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
       m.setHitOverride('客户名称', ORG, 0, '东溪嘉顺汽车零部件');
       const out = T.processText(ORG, m);
-      ok('只脱其中一段，其余保留', /^单位[A-Z]有限公司$/.test(out), out);
+      ok('只脱其中一段，其余保留', /^单位[A-Z][\u00b9\u00b2\u00b3]有限公司$/.test(out), out);
+      // 映射表必须记下这串产出，否则还原反查不到
+      const rows = m.toCSV().split('\r\n').slice(1).filter(Boolean).map(function (l) { return l.split(','); });
+      ok('映射表含改写产出', rows.some(function (r) { return r[5] === out && r[4] === '东溪嘉源工程机械有限公司'; }) ||
+        rows.some(function (r) { return r[5] === out; }), out);
     }
     // 三处里只改第 2 处，其余仍是统一假名
     {
       const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
       m.setHitOverride('客户名称', ORG, 1, '东溪嘉顺汽车零部件');
       const out = T.processText(doc, m).split('\n');
-      ok('第2处只脱前半段', /^单位[A-Z]有限公司$/.test(out[1]), out[1]);
+      ok('第2处只脱前半段', /^单位[A-Z][\u00b9\u00b2\u00b3]有限公司$/.test(out[1]), out[1]);
       ok('第1处保持默认', /^单位[A-Z]$/.test(out[0]), out[0]);
       ok('第3处保持默认', /^单位[A-Z]$/.test(out[2]), out[2]);
       ok('第1处与第3处假名一致', out[0] === out[2], out[0] + '/' + out[2]);
@@ -1014,7 +1020,23 @@ function newMapper(opts) { return new Mapper(opts || {}); }
       eq('显式指定整段替换', T.processText(ORG, m), '客户甲');
     }
 
-    // ⑥ 计数不受影响（回归：桥接 pending 序号曾把 count 算重）
+    // ⑥ 位置级改写必须能**还原**（用户实测：匹配 0%、改过的还原不了）
+    {
+      const rest = require(path.join(core, 'restore.js'));
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.setHitOverride('客户名称', ORG, 1, '东溪嘉顺汽车零部件');
+      const out = T.processText(doc, m).split('\n');
+      const entries = rest.parseMappingCSV(m.toCSV()).entries;
+      const r = rest.buildRestorer(entries, {});
+      const back = out.map(function (x) { return rest.restoreText(x, r).text; });
+      eq('第2处改写可还原', back[1], ORG);
+      eq('第1处可还原', back[0], ORG);
+      eq('第3处可还原', back[2], ORG);
+      const insp = rest.inspectText(out.join('\n'), r);
+      ok('匹配率 100%', insp.coverage >= 1, insp.coverage);
+    }
+
+    // ⑦ 计数不受影响（回归：桥接 pending 序号曾把 count 算重）
     {
       const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
       m.setHitOverride('客户名称', ORG, 1, ORG, '乙');

@@ -178,6 +178,11 @@
       rec.count += 1;
       const f = this.currentFile;
       if (f && rec.files.indexOf(f) < 0) rec.files.push(f);
+      // 位置级改写先建了 rec、把 masked 留空占位（为了不预占序号），
+      // 该原文第一次走到默认路径时才真正分配整值假名。
+      if (rec.masked == null || rec.masked === '') {
+        rec.masked = this.build(rec.type, rec.original);
+      }
       return rec.masked;
     }
 
@@ -327,6 +332,97 @@
       return v == null ? null : v;
     }
 
+    /**
+     * 为"位置级只脱某一段"生成**这一处专属**的假名。
+     * 不能复用整值假名：同一原文的多处改写必须各不相同，否则
+     *   - 产物里出现重复假名，用户分不清哪处是哪处；
+     *   - 还原时按假名反查会串行。
+     * 策略：从该类型的基础假名开始，逐个递增（单位A/单位B/…），跳过已被占用的。
+     */
+    _buildForHit(typeName, segment, original, hitIdx) {
+      // 位置级改写的假名 **完全独立于序号分配**：
+      //   ① 不能占 build() 的 A/B/C 序列（会把其他位置的默认假名挤歪）
+      //   ② 不能猜"这条原文本该叫什么"（猜不准就撞名，还原时张冠李戴）
+      // 做法：类型前缀 + 该原文的稳定短编码 + 位置序号。
+      // 例：客户名称「东溪宏源工程机械有限公司」第 1 处 → 单位#3f2a#1
+      // 稳定、唯一、可读，且不会与 单位A/单位B 撞。
+      // 用**该原文在文件里的出现顺序**做编号，而不是哈希：
+      // 用户看到的应该是 单位C¹、单位C² 这种一眼能懂的，而不是 单位#5be4#1。
+      const P = { 客户名称: '单位', 姓名: '客户', 省份: '省份', 地市: '地市', 地址: '地址' };
+      const prefix = P[typeName] || '脱敏值';
+      // 取该原文的整值假名做基础（如 单位C），已建 rec 时直接有；
+      // 没有就按该类型的已分配序号推算下一个字母。
+      let base = null;
+      const r0 = this.records.get(Mapper.key(typeName, original));
+      if (r0 && r0.masked) base = r0.masked;
+      if (!base) {
+        const n = (this.seq && this.seq[typeName]) || 0;
+        const a = (function (x) {
+          let t = '';
+          while (x > 0) { const m2 = (x - 1) % 26; t = String.fromCharCode(65 + m2) + t; x = Math.floor((x - 1) / 26); }
+          return t;
+        })(n + 1);
+        base = prefix + a;
+      }
+      const SUP = '\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079';
+      const mark = String(hitIdx + 1).split('').map(function (d) { return SUP[Number(d) - 1]; }).join('');
+      return base + mark;
+    }
+
+    /**
+     * 位置级改写时确保映射记录存在，并把「产出文本 → 原文」这对写进去。
+     * 记录本体沿用默认路径的假名（整值那条），hitPairs 里额外存改写产出，
+     * 还原时两串都能反查到同一个原文。
+     */
+    _ensureRecForPair(typeName, original, k, pair, hitIdx) {
+      let rec = this.records.get(k);
+      if (!rec) {
+        // 直接构造，避免递归进 hitOverride 分支。
+        // 整值假名此刻还没分配：留空，等它走到默认分支时由 _touch 填上。
+        // 这里**不能调 build()**，否则白占一个序号，把后面的值全挤后一位。
+        rec = {
+          original: original,
+          type: typeName,
+          masked: '',
+          rule: this._ruleName ? this._ruleName(typeName) : '一致性假名',
+          level: this.LEVEL_OF ? this.LEVEL_OF(typeName) : '中',
+          cat: this.CAT_OF ? this.CAT_OF(typeName) : '',
+          count: 0,
+          hits: [],
+          files: [],
+          locations: [],
+          firstLoc: this.currentLoc || '',
+        };
+        this.records.set(k, rec);
+      }
+      if (!rec.hitPairs) rec.hitPairs = [];
+      let dup = false;
+      for (let i = 0; i < rec.hitPairs.length; i++) if (rec.hitPairs[i].from === pair.from) dup = true;
+      if (!dup) rec.hitPairs.push(pair);
+
+      // 把 hits 数组补齐到 hitIdx 位置（历史位置用占位），再填这一处。
+      // 这样 hits.length 始终等于"已经处理过的位置数"，序号不会错位。
+      const n = Math.max(0, Number(hitIdx) || 0);
+      while (rec.hits.length < n) {
+        rec.hits.push({ label: '', file: this.currentFile || '', off: false });
+      }
+      rec.hits[n] = { label: this.currentLoc || '', file: this.currentFile || '', off: false, hitMasked: pair.from };
+      rec.count = rec.hits.length;
+      if (this.currentLoc && rec.locations) rec.locations.push(this.currentLoc);
+      return rec;
+    }
+
+    /** 1→A, 2→B … 26→Z, 27→AA */    /** 1→A, 2→B … 26→Z, 27→AA */    /** 1→A, 2→B … 26→Z, 27→AA */
+    _letterSeq(n) {
+      let s = '';
+      while (n > 0) {
+        const r = (n - 1) % 26;
+        s = String.fromCharCode(65 + r) + s;
+        n = Math.floor((n - 1) / 26);
+      }
+      return s;
+    }
+
     /** 某值是否被用户改写过 */
     hasOverride(typeName, original) {
       return this.overrideValues.has(Mapper.key(typeName, original));
@@ -378,21 +474,27 @@
       // 判断顺序在 skipHit 之后：保留原文的优先级最高。
       const ho = this.hitOverrides.get(k + '\u0000' + hitIdx);
       if (ho) {
-        // 改写这一处同样算作"命中一次"，必须走 _hit + 计数，否则审计里少算。
-        if (rec) this._hit(rec, this.currentLoc);
-        if (rec) this._touch(rec);
+        // 计数由 _ensureRecForPair 统一负责（补齐到 hitIdx 并填这一处），
+        // 这里不再额外 _hit，否则会多算一次。
         // ho.replacement = 这一处真正要脱敏的那一段；其余部分原样保留。
         // 例：「东溪宏源工程机械有限公司」只填「东溪宏源工程机械」
         //     → 「<假名>有限公司」，而不是把「有限公司」抹掉。
         const at = original.indexOf(ho.replacement);
-        // 假名：用户显式指定就用它；否则按类型自动生成（与整值改写一致）
+        // 假名：用户显式指定就用它；否则按**这一处**独立生成。
+        // 关键：不能共用 this.build(typeName, ...)，否则这一处的改写值会与
+        // 别的位置撞成同一个假名，还原时无法区分。
         let mk = ho.masked;
-        if (mk == null || mk === '') mk = this.build(typeName, ho.replacement);
-        if (at < 0) {
-          // 指定的段不在这段原文里（多半是同一个值在不同处形态不同）→ 整段换成假名
-          return mk;
-        }
-        return original.slice(0, at) + mk + original.slice(at + ho.replacement.length);
+        if (mk == null || mk === '') mk = this._buildForHit(typeName, ho.replacement, original, hitIdx);
+        const produced = at < 0
+          ? mk                                             // 锚点不在原文里 → 整段换成假名
+          : original.slice(0, at) + mk + original.slice(at + ho.replacement.length);
+        // **必须记进映射表**，否则还原时这份改写值反查不到原文，出现"匹配 0%、改过的还原不了"。
+        const pair = { from: produced, to: original, type: typeName, orig: original };
+        // **必须建 rec**：这条原文可能只在文件里出现这一次，
+        // 走了 hitOverride 就不会再走默认分支，rec 永远建不出来
+        // → 映射表缺这行 → 还原时反查不到（"匹配 0%"的真因）。
+        this._ensureRecForPair(typeName, original, k, pair, hitIdx);
+        return produced;
       }
 
       if (rec) {
@@ -432,6 +534,18 @@
         newRec.hits.push({ label: '', file: this.currentFile || '', off: false });
       }
       newRec.count += extra;
+      // 补上 rec 建立之前暂存的位置级改写对，否则映射表缺这些行、还原找不到
+      if (this._pendingHitPairs && this._pendingHitPairs.length) {
+        const keep = [];
+        const self = this;
+        this._pendingHitPairs.forEach(function (it) {
+          if (it.key === k) {
+            if (!newRec.hitPairs) newRec.hitPairs = [];
+            newRec.hitPairs.push(it.pair);
+          } else keep.push(it);
+        });
+        self._pendingHitPairs = keep;
+      }
       this._hit(newRec, this.currentLoc);
       return this._touch(newRec);
     }
@@ -732,6 +846,24 @@
           v.files.join(FILE_JOIN),
           v.note || '',
         ]);
+        // 位置级改写（只脱某一段 / 该处单独换名）：每一处产出的文本必须**单独一行**，
+        // 否则还原时按假名反查不到，正是"匹配 0%、改过的还原不了"的根因。
+        if (v.hitPairs && v.hitPairs.length) {
+          v.hitPairs.forEach(function (p) {
+            rows.push([
+              i++,
+              v.cat ? (v.cat + '.' + (CATEGORY_MAP.get(v.cat) || ['', ''])[1]) : '',
+              p.type || v.type,
+              v.level,
+              p.to,          // 原始值 = 产出的那串文本真正对应的原文
+              p.from,        // 脱敏值 = 文件里实际出现的文本（可含未脱敏后缀）
+              v.rule + '（按位置改写）',
+              1,
+              v.files.join(FILE_JOIN),
+              '位置级改写：原文「' + p.orig + '」只替换了指定片段',
+            ]);
+          });
+        }
       });
       return rows.map(toCSVLine).join('\r\n') + '\r\n';
     }
