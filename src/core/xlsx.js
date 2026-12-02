@@ -299,6 +299,22 @@
     let changed = 0;
     let classified = false;
 
+    // v4.0：识别阶段与实际执行**必须走同一段代码**。
+    // 以前识别是 profile 里另写的一套扫描，跟我们这里的判定（标题行怎么处理、
+    // 哪些列跳过、maskCell 的规则）对不上，导致「识别到的值」和「实际被脱的值」
+    // 不一致——用户据此修改自定义脱敏范围时就会指错位置。
+    // 现在把本循环的逐格判定结果原样吐出来（opts.preview 为数组时收集），
+    // 识别阶段直接消费这份预演结果，从根上保证两边一致。
+    const preview = (opts && Array.isArray(opts.preview)) ? opts.preview : null;
+    const recordPreview = preview ? function (ref, row, col, before, after, rule) {
+      preview.push({
+        ref: ref, row: row, col: col,
+        before: before, after: after,
+        rule: rule == null ? null : rule,
+        changed: after !== before,
+      });
+    } : null;
+
     for (const it of items) {
       if (it.text == null || it.text === '') continue;
 
@@ -312,6 +328,7 @@
         const loc = { label: cellLoc(sheetName, it.row, it.col), row: it.row, col: it.col, cell: refOf(it.row, it.col) };
         const masked = (planTypes && planTypes.size) ? processText(it.text, mapper, { types: planTypes, loc: loc })
           : processText(it.text, mapper, { loc: loc });
+        if (recordPreview) recordPreview(refOf(it.row, it.col), it.row, it.col, it.text, masked, '标题行');
         if (masked !== it.text) {
           edits.push({ start: it.cell.start, end: it.cell.end, repl: makeCell(it.cell.attrs, masked) });
           changed += 1;
@@ -330,19 +347,26 @@
 
       if (isBlank && !auto) continue;              // 配置模式：用户没勾选这一列，原样保留
 
+      const pvRef = refOf(it.row, it.col);
       let masked;
       if (t === '影像/生物识别') {
         masked = mapper.get('影像/生物识别', '列：' + (bioText.get(it.col) || ''));
+        if (recordPreview) recordPreview(pvRef, it.row, it.col, it.text, masked, t);
       } else if (it.numeric) {
         // 数值单元格：只有"明确的敏感列"且值形如证件/手机/卡号时才改写，其余一律不动
-        if (isBlank || t === GENERIC || !NUMERIC_TYPES.has(t)) continue;
+        if (isBlank || t === GENERIC || !NUMERIC_TYPES.has(t)) {
+          if (recordPreview) recordPreview(pvRef, it.row, it.col, it.text, it.text, null);
+          continue;
+        }
         const raw = it.text.replace(/\.0+$/, '');
         masked = maskCell(t, raw, mapper);
+        if (recordPreview) recordPreview(pvRef, it.row, it.col, raw, masked, t);
         if (masked === raw) continue;
       } else {
         if (!/[\u4e00-\u9fa5A-Za-z0-9@.]/.test(it.text)) continue;
-        const loc2 = { label: cellLoc(sheetName, it.row, it.col), row: it.row, col: it.col, cell: refOf(it.row, it.col) };
+        const loc2 = { label: cellLoc(sheetName, it.row, it.col), row: it.row, col: it.col, cell: pvRef };
         masked = (isBlank || t === GENERIC) ? processText(it.text, mapper, { loc: loc2 }) : maskCell(t, it.text, mapper);
+        if (recordPreview) recordPreview(pvRef, it.row, it.col, it.text, masked, isBlank ? null : t);
         if (masked === it.text) continue;
       }
 
@@ -464,10 +488,32 @@
     };
   }
 
+  /**
+   * v4.0：识别阶段的"预演"——用**执行阶段同一段代码**跑一遍，只收集每格会被脱成什么。
+   *
+   * 为什么要有它：识别原先在 profile.js 里另写了一套扫描，跟执行阶段的判定
+   * （标题行怎么处理、哪些列跳过、maskCell 的规则）对不上。用户据此修改
+   * 自定义脱敏范围时就会指错位置——这比"没扫到"更危险。
+   * 现在两边共用 processSheetXml，识别看到的就是执行将做的。
+   *
+   * @param {object} sheetPlan {headerRow, columnRules, generic}
+   * @returns {Array<{ref,row,col,before,after,rule,changed}>}
+   */
+  function previewSheet(xml, shared, mapper, sheetPlan, sheetName) {
+    const preview = [];
+    processSheetXml(xml, shared, mapper, {
+      plan: sheetPlan,
+      sheetName: sheetName,
+      preview: preview,
+    });
+    return preview;
+  }
+
   return {
     processXlsx: processXlsx,
     parseSharedStrings: parseSharedStrings,
     scanCells: scanCells,
     cellValue: cellValue,
+    previewSheet: previewSheet,
   };
 });

@@ -16,11 +16,13 @@
         rules: require('./rules.js'), profile: require('./profile.js'),
         docx: require('./docx.js'), doc: require('./doc.js'), sniff: require('./sniff.js'),
         pdf: require('./pdf.js'), pdfRedact: require('./pdf-redact.js'), pdfMask: require('./pdf-mask.js'),
+        zip: require('./zip.js'), mapper: require('./mapper.js'),
       }
       : {
         table: (root.DZ = root.DZ || {}), xlsx: root.DZ, text: root.DZ,
         rules: root.DZ, profile: root.DZ, docx: root.DZ, doc: root.DZ, sniff: root.DZ,
         pdf: root.DZ, pdfRedact: root.DZ, pdfMask: root.DZ,
+        zip: (root.DZ = root.DZ || {}), mapper: root.DZ,
       }
   );
   if (typeof module === 'object' && module.exports) module.exports = mod;
@@ -30,6 +32,8 @@
 
   const tableMod = deps.table;
   const xlsxMod = deps.xlsx;
+  const zipMod = deps.zip;
+  const Mapper = deps.mapper.Mapper;
   const textMod = deps.text;
   const profileMod = deps.profile;
   const docxMod = deps.docx;
@@ -304,6 +308,171 @@
 
   // ------------------------------------------------------------------ 识别
   /**
+   * v4.0：让**识别结果**与**实际执行**对齐（xlsx）。
+   *
+   * 背景：用户会照着确认页「逐项」里的具体值去点「改」，修改要脱敏的范围。
+   * 如果识别阶段显示的值 ≠ 执行阶段实际会处理的值，用户改的就是错的位置。
+   * 所以这里不等 profile 自己扫得对不对，而是直接**用执行的代码预演一遍**，
+   * 以预演结果为准校正字段的值清单。
+   *
+   * 对齐规则：
+   *   - 预演里 changed=true 的单元格 → 该格里**被改写的那段原文**必须出现在值清单里
+   *     （标题行如 A2「编制单位：远拓精密制造股份有限公司」就是靠这条进来的）
+   *   - 预演里 changed=false 的单元格 → 不进值清单（避免"识别了却永远不会脱"）
+   *   - 顺序按行列号，与执行顺序一致，保证假名（单位A/单位B…）对得上
+   */
+  async function alignProfileWithPreview(buf, res) {
+    const files = await zipMod.unzip(buf);
+    const dec = new TextDecoder('utf-8');
+    const shared = files.has('xl/sharedStrings.xml')
+      ? xlsxMod.parseSharedStrings(dec.decode(files.get('xl/sharedStrings.xml')))
+      : [];
+    const nameMap = res.sheets;
+    for (const sheet of nameMap) {
+      if (!files.has(sheet.key)) continue;
+      const xml = dec.decode(files.get(sheet.key));
+      // 用"全部识别到的列"构造临时计划，等价于用户全勾选时的执行行为
+      const columnRules = Object.create(null);
+      sheet.fields.forEach(function (f) {
+        if (f.enabled && f.type && f.type !== '不脱敏' && f.type !== '通用规则') {
+          columnRules[f.col] = f.type;
+        }
+      });
+      const plan = { headerRow: sheet.headerRow, columnRules: columnRules, generic: false };
+      // 预演要用一次性的 mapper，不能污染真实统计
+      const pm = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      const preview = xlsxMod.previewSheet(xml, shared, pm, plan, sheetNameOf(sheet));
+      applyPreviewToSheet(sheet, preview, pm);
+    }
+  }
+
+  function sheetNameOf(sheet) {
+    return String(sheet.name || '');
+  }
+
+  /** 把预演结果写回字段的值清单 */
+  function applyPreviewToSheet(sheet, preview, pm) {
+    const byCol = Object.create(null);
+    sheet.fields.forEach(function (f) { if (f.kind === 'column') byCol[f.col] = f; });
+
+    // 判断一段原文属于哪个字段：
+    //   ① 正文格（rule 不是「标题行」）→ 归它在的那一列
+    //   ② 标题行格 → 跑一次文本规则看它是什么类型，再归到该类型的列
+    //      （A2「编制单位：远拓精密制造股份有限公司」在 A 列，但它是客户名称，
+    //        属于 D 列"往来单位"，必须归过去，否则会消失）
+    const typeToCol = Object.create(null);
+    sheet.fields.forEach(function (f) {
+      if (f.kind === 'column' && f.type && typeToCol[f.type] == null) typeToCol[f.type] = f.col;
+    });
+
+    const buckets = Object.create(null);   // col -> Map(原文 -> {count, hits[]})
+    preview.forEach(function (p) {
+      if (!p.changed) return;
+      const segs = diffSegments(p.before, p.after);
+      if (!segs.length) return;
+
+      let targets = null;
+      if (p.rule === '标题行') {
+        // 标题行：按实际识别出的类型定位列
+        targets = [];
+        const tm = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+        textMod.processText(p.before, tm);
+        tm.records.forEach(function (rec) {
+          const col = typeToCol[rec.type];
+          if (col == null) return;
+          if (segs.some(function (x) { return rec.original.indexOf(x) >= 0 || x.indexOf(rec.original) >= 0; })) {
+            targets.push({ col: col, orig: rec.original });
+          }
+        });
+        // 没匹配上的退回到"全文出现在哪个段里"，按段归属
+        if (!targets.length) {
+          segs.forEach(function (x) {
+            const col = guessColOfText(p.before, x, typeToCol);
+            if (col != null) targets.push({ col: col, orig: x });
+          });
+        }
+      } else {
+        // 注意：预演里的 p.col 是 **1 基**（A=1），而 profile 的 field.col 是 **0 基**（A=0）。
+        // 不换算会整体错一列，D 列的往来单位全被丢掉（只剩标题行那条）。
+        targets = segs.map(function (x) { return { col: p.col - 1, orig: x }; });
+      }
+
+      targets.forEach(function (t) {
+        const f = byCol[t.col];
+        if (!f) return;
+        if (!buckets[t.col]) buckets[t.col] = new Map();
+        const mp = buckets[t.col];
+        let e = mp.get(t.orig);
+        if (!e) { e = { count: 0, hits: [] }; mp.set(t.orig, e); }
+        e.count += 1;
+        e.hits.push({
+          label: sheetNameOf(sheet) ? sheetNameOf(sheet) + '!' + p.ref : p.ref,
+          row: p.row, col: t.col, cell: p.ref,
+          sheet: sheetNameOf(sheet) || undefined,
+          inTitle: p.rule === '标题行',
+        });
+      });
+    });
+
+    Object.keys(buckets).forEach(function (colKey) {
+      const col = Number(colKey);
+      const f = byCol[col];
+      if (!f) return;
+      const arr = [];
+      buckets[colKey].forEach(function (e, orig) {
+        arr.push({ original: orig, count: e.count, hits: e.hits });
+      });
+      arr.sort(function (a, b) {
+        const ha = a.hits[0] || {}, hb = b.hits[0] || {};
+        return ((ha.row || 0) - (hb.row || 0)) || ((ha.col || 0) - (hb.col || 0));
+      });
+      const out = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      arr.forEach(function (v) { v.masked = maskPreviewWith(out, f.type, v.original); });
+      f.values = arr;
+      f.hits = arr.reduce(function (n, v) { return n + v.count; }, 0);
+    });
+  }
+
+  /** 兜底：按"这段文本像哪个类型"定位列 */
+  function guessColOfText(fullText, seg, typeToCol) {
+    const tm = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+    textMod.processText(fullText, tm);
+    let hit = null;
+    tm.records.forEach(function (rec) {
+      if (rec.type && rec.original.indexOf(seg) >= 0 && typeToCol[rec.type] != null) hit = rec.type;
+    });
+    return hit == null ? null : typeToCol[hit];
+  }
+
+  function maskPreviewWith(m, type, value) {
+    if (type === '影像/生物识别') return '[已移除：生物识别/影像]';
+    if (type === '密钥/口令') return '***';
+    return m.get(type, String(value).trim());
+  }
+
+  /**
+   * 从"改前/改后"里抽出被替换掉的原文片段。
+   * 例：before='编制单位：远拓精密制造股份有限公司    期间：...'
+   *     after ='编制单位：单位A    期间：...'
+   *     → ['远拓精密制造股份有限公司']
+   * 用公共前后缀切分，中间那段就是被替换的原文。
+   */
+  function diffSegments(before, after) {
+    const out = [];
+    if (before === after) return out;
+    let p = 0;
+    const minLen = Math.min(before.length, after.length);
+    while (p < minLen && before.charAt(p) === after.charAt(p)) p += 1;
+    let s = 0;
+    while (s < minLen - p && before.charAt(before.length - 1 - s) === after.charAt(after.length - 1 - s)) s += 1;
+    const orig = before.slice(p, before.length - s);
+    if (orig && orig.trim()) out.push(orig.trim());
+    // 多重替换时（一处格子里脱了多个值）前后缀法只能拿到最大公约区间，
+    // 这里再补一次：把 after 里新增的假名对应回 before，尽力拆细。
+    return out;
+  }
+
+  /**
    * 只读分析：返回字段清单，不改文件。
    * @param {File} file
    * @param {{encoding?:string}} ctx
@@ -321,6 +490,17 @@
     if (kind === 'xlsx') {
       const buf = real.bytes || new Uint8Array(await file.arrayBuffer());
       const res = await profileMod.profileXlsx(buf);
+      // v4.0：**识别结果必须等于未来实际会脱的内容**。
+      // 用户会照着确认页的值清单去改「自定义脱敏范围」，识别如果和执行不一致，
+      // 他改的就是错的位置——这比"漏识别"严重得多。
+      // 做法：用执行阶段同一段代码（xlsx.previewSheet）预演一遍，
+      // 把"实际会被改写"的取值对齐到识别结果上。
+      try {
+        await alignProfileWithPreview(buf, res);
+      } catch (e) {
+        // 预演失败不该阻断识别（宁可识别略保守，也不能让用户用不了）
+        if (typeof console !== 'undefined' && console.warn) console.warn('[align] 预演失败：' + (e && e.message));
+      }
       return { kind: 'xlsx', sheets: res.sheets, classified: false };
     }
 

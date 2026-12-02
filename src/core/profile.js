@@ -343,44 +343,9 @@
     // （如 A2「编制单位：远拓精密制造股份有限公司」→ 执行时脱成「单位A」）。
     // 两边不对称 → 用户看到 6 个值、D4 却拿到「单位B」。
     //
-    // 做法：把标题行当成"整行自由文本"跑一遍文本规则，命中归到**同类型的列**上
-    // （标题在 A2，但「远拓精密制造股份有限公司」是客户名称 → 归到 D 列的客户名称值清单）。
-    // 这样 D 列值清单变成 7 个，且第一个正是执行时先被处理的「单位A」，顺序对齐。
-    if (headerRow > 0 && fields.length) {
-      const byType = Object.create(null);
-      fields.forEach(function (f) {
-        if (f.type && f.type !== NO_MASK && f.type !== GENERIC && !byType[f.type]) byType[f.type] = f;
-      });
-      for (let r = 0; r < headerRow && r < rows.length; r++) {
-        const row = rows[r];
-        if (!row) continue;
-        row.forEach(function (cell) {
-          const line = String(cell == null ? '' : cell).trim();
-          if (!line) return;
-          const tmp = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
-          processText(line, tmp);
-          tmp.records.forEach(function (rec) {
-            const f = byType[rec.type];
-            if (!f) return;                       // 该类型没有对应列 → 不归入（避免污染）
-            const cellRef = colLetter(rec_type_col(f)) + (r + 1);
-            let v = (f.values || []).filter(function (x) { return x.original === rec.original; })[0];
-            if (!v) {
-              v = { original: rec.original, masked: rec.masked, count: 0, hits: [] };
-              f.values.push(v);
-            }
-            if (v.count === 0) {
-              v.count = rec.count;
-              v.hits.push({
-                label: (sheetTag ? sheetTag + '!' : '') + cellRef,
-                row: r + 1, col: f.col, cell: cellRef,
-                sheet: sheetTag || undefined, inTitle: true,
-              });
-              f.hits += rec.count;
-            }
-          });
-        });
-      }
-    }
+    // 注：标题行/整格判定的**唯一真相在 pipeline.alignProfileWithPreview**——
+    // 它用执行阶段的 processSheetXml 预演，再按真实改写结果重建值清单。
+    // 这里只负责按位置排序和生成预览假名。
 
     // v4.0 关键：值顺序必须**和执行顺序一致**，预览假名也要按同一顺序生成。
     // 执行阶段按行从上到下处理（先标题行 A2，才是 D4/D5…），
@@ -405,7 +370,6 @@
     return { headerRow: headerRow, colCount: colCount, fields: fields };
   }
 
-  function rec_type_col(f) { return f.col; }
 
   // ------------------------------------------------------------------ 文本类型识别
 

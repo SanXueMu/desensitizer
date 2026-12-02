@@ -773,6 +773,8 @@ function newMapper(opts) { return new Mapper(opts || {}); }
     orgs.forEach(function (o, i) { rows[4 + i] = ['1122', '应收账款', '客户', o, '100']; });
     for (let i = 10; i <= 205; i++) rows[i] = [''];
 
+    // 注意：这里测的是 profileTable 本身（CSV 表格走它），
+    // xlsx 的"识别=执行"对齐在 pipeline.alignProfileWithPreview，另有专门断言。
     const p = PF.profileTable(rows, '往来辅助余额');
     const f = p.fields.filter(function (x) { return x.type === '客户名称'; })[0];
     ok('识别出客户名称列', !!f, p.fields.map(function (x) { return x.type; }).join(','));
@@ -780,19 +782,15 @@ function newMapper(opts) { return new Mapper(opts || {}); }
     // 核心回归：hits 必须等于值清单实际数出来的总数（不能是放大的估算）
     const sum = f.values.reduce(function (n, v) { return n + v.count; }, 0);
     ok('命中数与值数一致（不放大估算）', f.hits === sum, 'hits=' + f.hits + ' sum=' + sum);
-    ok('标题行的公司名也进值清单（7 个）', f.values.length === 7, f.values.length);
+    // profileTable 只扫正文（表头之后），标题行由 pipeline 预演对齐补进来
+    ok('profileTable 扫正文（6 个）', f.values.length === 6, f.values.length);
 
-    // 顺序：标题行 A2 在最前（执行时最先分配假名），然后 D4..D9
+    // 正文值按行顺序、预览假名一一对应
     const order = f.values.map(function (v) { return v.original; });
-    ok('第一个是标题行的公司名', order[0] === '远拓精密制造股份有限公司', order[0]);
-    ok('其后按行顺序', order[1] === orgs[0] && order[6] === orgs[5], JSON.stringify(order));
-
-    // 预览假名必须与顺序一致（第一个=单位A，第二个=单位B）
+    ok('正文按行顺序', order[0] === orgs[0] && order[5] === orgs[5], JSON.stringify(order));
     ok('预览第一个是单位A', f.values[0].masked === '单位A', f.values[0].masked);
     ok('预览第二个是单位B', f.values[1].masked === '单位B', f.values[1].masked);
-
-    // 位置标签
-    ok('标题行位置标为 D3', f.values[0].hits[0].label === '往来辅助余额!D3', f.values[0].hits[0].label);
+    ok('位置标签精确到单元格', f.values[0].hits[0].label === '往来辅助余额!D5', f.values[0].hits[0].label);
   })();
 
   console.log('');
@@ -822,6 +820,125 @@ function newMapper(opts) { return new Mapper(opts || {}); }
       ok('改写目标不匹配时走通用规则', typeof out === 'string', out);
     }
   })();
+
+  // ================= v4.0 不变量：识别结果 === 实际会脱的内容 =================
+  // 用户要求（原话）：可以接受没扫到，但必须保证「识别阶段的就是未来要脱敏的」，
+  // 否则用户修改/自定义脱敏位置就会指错地方。
+  console.log('');
+  console.log('== 不变量：识别阶段看到的值 = 执行阶段真正会脱的值 ==');
+  await (async function () {
+    const zipMod = require(path.join(core, 'zip.js'));
+    const xlsxMod = require(path.join(core, 'xlsx.js'));
+    const M = require(path.join(core, 'mapper.js')).Mapper;
+
+    // 合成一个和真实场景同构的 xlsx：
+    //   第 1 行 标题 / 第 2 行「编制单位：XX公司」/ 第 3 行表头 / 第 4..9 行正文
+    //   并且表里声明了 200 行（大量空行），复现"稀疏表把命中数放大"的场景
+    function buildXlsx(rows, sheetName) {
+      const esc = function (t) {
+        return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      };
+      const colName = function (n) {
+        let s = '', x = n + 1;
+        while (x > 0) { const m = (x - 1) % 26; s = String.fromCharCode(65 + m) + s; x = Math.floor((x - 1) / 26); }
+        return s;
+      };
+      let sheet = '<?xml version="1.0" encoding="UTF-8"?>'
+        + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        + '<dimension ref="A1:J' + rows.length + '"/><sheetData>';
+      rows.forEach(function (r, ri) {
+        sheet += '<row r="' + (ri + 1) + '">';
+        (r || []).forEach(function (v, ci) {
+          if (v == null || v === '') return;
+          sheet += '<c r="' + colName(ci) + (ri + 1) + '" t="inlineStr"><is><t>' + esc(v) + '</t></is></c>';
+        });
+        sheet += '</row>';
+      });
+      sheet += '</sheetData></worksheet>';
+      const wrap = function (n, body) { return '<Relationship Id="rId' + n + '" Type="x" Target="' + body + '"/>'; };
+      return zipMod.createZip([
+        { name: 'xl/workbook.xml', data: new TextEncoder().encode(
+          '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+          + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+          + '<sheet name="' + esc(sheetName) + '" sheetId="1" r:id="rId1"/></sheets></workbook>') },
+        { name: 'xl/_rels/workbook.xml.rels', data: new TextEncoder().encode(
+          '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+          + wrap(1, 'worksheets/sheet1.xml') + '</Relationships>') },
+        { name: 'xl/worksheets/sheet1.xml', data: new TextEncoder().encode(sheet) },
+        { name: '[Content_Types].xml', data: new TextEncoder().encode(
+          '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+          + '<Default Extension="xml" ContentType="application/xml"/>'
+          + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+          + '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+          + '</Types>') },
+      ]);
+    }
+
+    const ORGS = [
+      '东溪嘉顺汽车零部件有限公司', '东溪宏源工程机械有限公司', '东溪泰和装备制造有限公司',
+      '东溪鑫盛重工股份有限公司', '东溪隆宏汽车零部件有限公司', '临川和华工程机械有限公司',
+    ];
+    const rows = [];
+    rows[0] = [];
+    rows[1] = ['往来辅助余额表'];
+    rows[2] = ['编制单位：远拓精密制造股份有限公司    期间：2025年1月-2025年12月'];
+    rows[3] = ['科目编码', '科目名称', '辅助类别', '往来单位', '期初借方余额'];
+    ORGS.forEach(function (o, i) { rows[4 + i] = ['1122', '应收账款', '客户', o, '100']; });
+    for (let i = 10; i < 205; i++) rows[i] = [''];
+
+    const zipBytes = await buildXlsx(rows, '往来辅助余额');
+    const file = new File([zipBytes], 't.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+
+    // ① 识别阶段
+    const prof = await pipeline.analyzeFile(file, {});
+    const sheet = prof.sheets[0];
+    const fld = sheet.fields.filter(function (x) { return x.type === '客户名称'; })[0];
+    ok('识别出往来单位列', !!fld);
+    ok('识别到 7 个值（6 正文 + 1 标题行）', fld && fld.values.length === 7,
+      fld && fld.values.length + ' / ' + JSON.stringify(fld && fld.values.map(function (v) { return v.original.slice(0, 8); })));
+    ok('命中数与值数一致', fld && fld.hits === fld.values.reduce(function (n, v) { return n + v.count; }, 0),
+      fld && (fld.hits + ' vs ' + fld.values.reduce(function (n, v) { return n + v.count; }, 0)));
+
+    // ② 执行阶段预演（用"全勾选"计划，等价于用户不修改时的执行）
+    const files = await zipMod.unzip(zipBytes);
+    const dec = new TextDecoder('utf-8');
+    const shared = files.has('xl/sharedStrings.xml')
+      ? xlsxMod.parseSharedStrings(dec.decode(files.get('xl/sharedStrings.xml'))) : [];
+    const columnRules = {};
+    sheet.fields.forEach(function (f) {
+      if (f.enabled && f.type && f.type !== '不脱敏' && f.type !== '通用规则') columnRules[f.col] = f.type;
+    });
+    const m2 = new M({ nameMode: 'fake', geoMode: 'fake' });
+    const preview = xlsxMod.previewSheet(dec.decode(files.get('xl/worksheets/sheet1.xml')),
+      shared, m2, { headerRow: sheet.headerRow, columnRules: columnRules, generic: false }, sheet.name);
+
+    // ③ 不变量：执行会改写的原文集合 ⊆ 识别出的值集合
+    const listed = new Set(fld.values.map(function (v) { return v.original; }));
+    const willChange = preview.filter(function (p) { return p.changed; });
+    ok('执行会改写的格子数 = 7', willChange.length === 7, willChange.length);
+    // 标题行 A2 是整段被脱，其余是整格；逐个核对原文都能在识别清单里找到归属
+    let covered = 0;
+    willChange.forEach(function (p) {
+      const hit = fld.values.some(function (v) { return p.before.indexOf(v.original) >= 0; });
+      if (hit) covered += 1;
+    });
+    ok('每个将被改写的格子都能在识别清单里找到对应值', covered === willChange.length,
+      covered + '/' + willChange.length);
+
+    // ④ 顺序与假名：识别清单的假名顺序 = 预演 mapper 的分配顺序
+    const seen = [];
+    preview.filter(function (p) { return p.changed && p.rule !== '标题行'; })
+      .forEach(function (p) { seen.push(p.before); });
+    // 第 0 项是标题行的公司名（执行时最先脱），其后才是正文 6 个
+    const listedAll = fld.values.map(function (v) { return v.original; });
+    ok('第 0 项是标题行公司名', listedAll[0] === '远拓精密制造股份有限公司', listedAll[0]);
+    ok('正文值顺序与执行一致',
+      listedAll[1] === ORGS[0] && listedAll[6] === ORGS[5], JSON.stringify(listedAll));
+    ok('预览第一项是单位A', fld.values[0].masked === '单位A', fld.values[0].masked);
+    ok('预览第二项是单位B', fld.values[1].masked === '单位B', fld.values[1].masked);
+  })().catch(function (e) {
+    ok('不变量测试未异常', false, e && e.message);
+  });
 
   // ---- 汇总 ----
   console.log('');
