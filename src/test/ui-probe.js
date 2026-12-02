@@ -231,17 +231,24 @@ ok('审计三按钮可用', !byId.btnAudit.disabled && !byId.btnAuditCsv.disable
     const edBtn = cfg.querySelectorAll('.valedit')[0];
     ok('值旁有「改」按钮', !!edBtn, edBtn && edBtn.textContent);
 
-    // ① 尚未修改时，弹层里不应出现「恢复为原值」
+    // ① 未修改时：「恢复为原值」仍然显示，但置灰不可点
     setAsk(null);
     edBtn._l.click({ preventDefault() {}, stopPropagation() {}, target: edBtn });
     await new Promise(function (r) { setTimeout(r, 150); });
     const ov1 = document.getElementById('askOverlay');
-    ok('未修改时不显示「恢复为原值」',
-      !ov1 || ov1.querySelectorAll('.ask-btn-reset').length === 0);
-    if (ov1) {
-      const cancel1 = ov1.querySelectorAll('.ask-btn-ghost')[0];
-      cancel1._l.click();
-    }
+    ok('未修改时「恢复为原值」仍显示', ov1 && ov1.querySelectorAll('.ask-btn-reset').length === 1,
+      ov1 && ov1.querySelectorAll('.ask-btn').map(function (b) { return b.textContent; }).join('|'));
+    ok('未修改时「恢复为原值」置灰', ov1 && ov1.querySelectorAll('.ask-btn-reset')[0].disabled === true,
+      ov1 && ov1.querySelectorAll('.ask-btn-reset')[0].disabled);
+    const inp1 = ov1.querySelectorAll('.ask-input')[0];
+    inp1.value = inp1.value + 'X';
+    inp1._l.input();
+    ok('输入框一改立即可点', ov1.querySelectorAll('.ask-btn-reset')[0].disabled === false,
+      ov1.querySelectorAll('.ask-btn-reset')[0].disabled);
+    inp1.value = inp1.value.slice(0, -1);
+    inp1._l.input();
+    ok('改回原值又置灰', ov1.querySelectorAll('.ask-btn-reset')[0].disabled === true);
+    ov1.querySelectorAll('.ask-btn-ghost')[0].click();
     await new Promise(function (r) { setTimeout(r, 120); });
 
     // ② 改一次：确定后按钮变「已改」
@@ -268,7 +275,7 @@ ok('审计三按钮可用', !byId.btnAudit.disabled && !byId.btnAuditCsv.disable
       JSON.stringify(ov3.querySelectorAll('.ask-btn').map(function (b) { return b.textContent; })));
     ok('恢复按钮文案明确', resets[0] && resets[0].textContent === '恢复为原值',
       resets[0] && resets[0].textContent);
-    resets[0]._l.click();
+    resets[0].click();
     await new Promise(function (r) { setTimeout(r, 250); });
     ok('点「恢复为原值」后回到「改」',
       cfg.querySelectorAll('.valedit')[0].textContent === '改',
@@ -282,7 +289,7 @@ ok('审计三按钮可用', !byId.btnAudit.disabled && !byId.btnAuditCsv.disable
     await new Promise(function (r) { setTimeout(r, 150); });
     const ov4 = document.getElementById('askOverlay');
     ov4.querySelectorAll('.ask-input')[0].value = '临时的';
-    ov4.querySelectorAll('.ask-btn-ghost')[0]._l.click();   // 取消
+    ov4.querySelectorAll('.ask-btn-ghost')[0].click();   // 取消
     await new Promise(function (r) { setTimeout(r, 200); });
     ok('取消不写入修改',
       cfg.querySelectorAll('.valedit')[0].textContent === '改',

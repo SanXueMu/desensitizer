@@ -295,6 +295,53 @@ console.log('== makeRestoreMapper：把 restorer 包成 mapper 接口 ==');
   eq('命中计数递增', fake.stat.hits > before, true);
 }
 
+// ---------------------------------------------------------------- 局部改写值的还原
+// 用户一定会踩的坑：把「东溪宏源工程机械有限公司」改成只脱「东溪宏源工程机械」，
+// 脱敏产物是「单位C有限公司」，映射表若按整段原文记录，还原就会变成
+// 「东溪宏源工程机械有限公司有限公司」——多出一截，文件被写坏。
+console.log('');
+console.log('== 局部改写（只脱其中一段）的还原 ==');
+{
+  const M = require(path.join(core, 'mapper.js')).Mapper;
+
+  // ① 映射表必须记录"真正被替换的文本"，而不是整段识别值
+  {
+    const m = new M({ nameMode: 'fake', geoMode: 'fake' });
+    const full = '东溪宏源工程机械有限公司';
+    m.setOverride('客户名称', full, '东溪宏源工程机械');
+    m.get('客户名称', '东溪宏源工程机械');       // 模拟执行阶段命中被改写的那一段
+    const rec = Array.from(m.records.values()).filter(function (r) { return r.masked === '单位A'; })[0];
+    ok('记录里有 actualOriginal', !!rec && rec.actualOriginal === '东溪宏源工程机械',
+      rec && rec.actualOriginal);
+    const csv = m.toCSV();
+    ok('映射表原始值列写真正替换的文本', /,东溪宏源工程机械,单位A,/.test(csv), csv.split('\r\n')[1]);
+    ok('备注保留完整识别值', /原识别值：东溪宏源工程机械有限公司/.test(csv));
+  }
+
+  // ② 还原：单位C有限公司 → 东溪宏源工程机械有限公司（不能重复"有限公司"）
+  {
+    const rows = [
+      ['序号','红线类别','信息类型','风险等级','原始值','脱敏值','脱敏规则','出现次数','源文件路径','备注'],
+      ['1','11.经营与商业秘密','客户名称','高','东溪宏源工程机械','单位C','一致性假名','1','a.xlsx','仅脱敏其中：东溪宏源工程机械（原识别值：东溪宏源工程机械有限公司）'],
+    ];
+    const csv = rows.map(function (r) { return r.join(','); }).join('\r\n') + '\r\n';
+    const entries = R.parseMappingCSV(csv).entries;
+    const restorer = R.buildRestorer(entries);
+    eq('局部改写值可正确还原', R.restoreText('单位C有限公司', restorer).text,
+      '东溪宏源工程机械有限公司');
+  }
+
+  // ③ 对照：旧映射表（原始值=整段）会多出一截，证明这个修复是必要的
+  {
+    const csv = '序号,红线类别,信息类型,风险等级,原始值,脱敏值,脱敏规则,出现次数,源文件路径,备注\r\n'
+      + '1,11.经营与商业秘密,客户名称,高,东溪宏源工程机械有限公司,单位C,一致性假名,1,a.xlsx,仅脱敏其中：东溪宏源工程机械\r\n';
+    const entries = R.parseMappingCSV(csv).entries;
+    const restorer = R.buildRestorer(entries);
+    ok('旧映射表会重复后缀（说明必须记录真实替换文本）',
+      R.restoreText('单位C有限公司', restorer).text === '东溪宏源工程机械有限公司有限公司');
+  }
+}
+
 // ---------------------------------------------------------------- 汇总
 console.log('');
 if (fail) {

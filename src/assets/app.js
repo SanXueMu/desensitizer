@@ -422,17 +422,35 @@
       const acts = document.createElement('div');
       acts.className = 'ask-acts';
 
-      // 恢复为原值：改错了不必手工拼回原文，也不影响其它已改的值
-      if (opt.resetText) {
+      // 恢复为原值：**始终显示**，没改过时灰色不可点，改过之后立即可用。
+      // 为什么不做成"改过才出现"：用户看不到入口就以为没有这个功能，
+      // 只能手动拼回原文或重新识别（后者会丢掉其它已改的设置）。
+      if (opt.resetText !== undefined) {
         const reset = document.createElement('button');
         reset.type = 'button';
         reset.className = 'ask-btn ask-btn-reset';
         reset.textContent = opt.resetText;
-        reset.title = '撤销本次修改，恢复为自动识别的原值';
+        // 可点条件 = 「这个值当前处于已修改状态」或「本次输入框里刚改动」。
+        // 只看输入框改动是不够的：打开弹窗时输入框里放的就是已改的值，
+        // 相对它本身没有变化，但用户恰恰需要在这里撤销。
+        const typedBase = String(opt.value == null ? '' : opt.value).trim();
+        const already = !!opt.resetActive;
+        const syncReset = function () {
+          const dirty = already || inp.value.trim() !== typedBase;
+          reset.disabled = !dirty;
+          reset.title = dirty
+            ? '撤销修改，恢复为自动识别的原值'
+            : '当前值未改动，无需恢复';
+        };
+        // 输入框一改就立刻变可用，清空回原值又立刻变灰
+        inp.addEventListener('input', syncReset);
         reset.addEventListener('click', function () {
+          if (reset.disabled) return;
           close(opt.resetValue == null ? '' : opt.resetValue);
         });
         acts.appendChild(reset);
+        // 首次渲染时同步一次状态
+        syncReset();
       }
 
       const cancel = document.createElement('button');
@@ -1369,10 +1387,13 @@
                   '。填写要脱敏的那一段；点「恢复为原值」撤销本次修改，其它设置不受影响。'
                 : '填写其中真正需要脱敏的那一段；留空或保持原样则恢复为整个值。',
               okText: '确定',
-              // 只有改过之后才给「恢复为原值」——没改过时它没有意义
-              resetText: changed ? '恢复为原值' : undefined
+              // 「恢复为原值」始终显示：没改动时置灰，输入框一改就亮起来。
+              // 点它 = 一步撤销，不必手工拼回原文，也不丢其它已改的值。
+              resetText: '恢复为原值',
+              resetActive: changed      // 这个值当前是否已被改过
             }).then(function (next) {
-              // null = 取消，什么都不做（保留当前状态）
+              // null = 点「取消」/Esc/点遮罩：关闭弹窗，保留当前已改状态。
+              // 要撤销请用弹窗里的「恢复为原值」——两者语义不同，不能混。
               if (next === null) return;
               const val = String(next).trim();
               // 空串或等于原值 = 撤销修改，回到自动识别的整值

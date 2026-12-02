@@ -1089,7 +1089,14 @@ tr.valrow > td { padding: 0 !important; background: #fbfcfd; border-top: 0; }
   border-color: var(--line-2);
   color: var(--warn, #b26a00);
 }
-.ask-btn-reset:hover { border-color: var(--warn, #b26a00); background: #fff8ec; }
+.ask-btn-reset:hover:not(:disabled) { border-color: var(--warn, #b26a00); background: #fff8ec; }
+/* 未改动时置灰：入口始终在，但明确"现在没什么可恢复的" */
+.ask-btn-reset:disabled {
+  color: var(--text-3, #9aa3af);
+  border-color: var(--line-2, #e2e8f0);
+  background: #f7f8fa;
+  cursor: not-allowed;
+}
 .ask-btn-primary {
   background: var(--accent);
   color: #fff;

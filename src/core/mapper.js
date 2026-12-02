@@ -268,6 +268,9 @@
         this.overrideTargets.delete(Mapper.key(typeName, v));
       } else {
         this.overrideValues.set(k, v);
+        // 记录已经存在时（同一原文先出现过再被改），同步更新"真正替换的文本"
+        const rec = this.records.get(k);
+        if (rec) rec.actualOriginal = v;
         // 反向索引：文本里出现 replacement 时，用 original 那条记录生成/复用假名，
         // 保证同一实体在整份文件里假名一致，映射表也只有一条。
         this.overrideTargets.set(Mapper.key(typeName, v), original);
@@ -340,8 +343,13 @@
         level: TYPE_LEVEL[typeName] || '',
         files: this.currentFile ? [this.currentFile] : [],
         hits: [],                      // v4.0：每次命中的位置
+        // v4.0：用户限定"只脱其中一段"时，**真正被替换的文本**是 overrideValues 里那段，
+        // 不是整段识别值。还原功能必须按"真正被替换的"来配对，否则
+        // （原值「XX公司」被换成「单位C」，而文件里剩下的「有限公司」还在）
+        // 还原时会把整段塞回去，得到「XX公司有限公司」。
+        actualOriginal: this.overrideValues.has(k) ? this.overrideValues.get(k) : original,
         // 审计需要知道这行被人工改写/限定过，否则「原始值」列会让用户困惑
-        note: this.overrideValues.has(k) ? '仅脱敏其中：' + this.overrideValues.get(k) : '',
+        note: this.overrideValues.has(k) ? '仅脱敏其中：' + this.overrideValues.get(k) + '（原识别值：' + original + '）' : '',
       };
       this.records.set(k, newRec);
       this._hit(newRec, this.currentLoc);
@@ -636,7 +644,8 @@
           v.cat ? (v.cat + '.' + (CATEGORY_MAP.get(v.cat) || ['', ''])[1]) : '',
           v.type,
           v.level,
-          v.original,
+          // v4.0：写**真正被替换的文本**，保证「原始值↔脱敏值」这对能直接用于还原
+          (v.actualOriginal == null ? v.original : v.actualOriginal),
           v.masked,
           v.rule,
           v.count,
