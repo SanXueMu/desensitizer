@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>脱敏工具</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    background: #f2f4f7; color: #1f2937;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .card {
+    background: #fff; border-radius: 12px; box-shadow: 0 4px 24px rgba(31,41,55,.08);
+    width: min(560px, calc(100vw - 48px)); padding: 40px 44px 32px; text-align: center;
+  }
+  .spin {
+    width: 28px; height: 28px; margin: 0 auto 18px; border-radius: 50%;
+    border: 3px solid #e5e7eb; border-top-color: #2563eb;
+    animation: rot 0.9s linear infinite;
+  }
+  @keyframes rot { to { transform: rotate(360deg); } }
+  h1 { font-size: 19px; font-weight: 600; margin-bottom: 10px; }
+  .dim { color: #6b7280; font-size: 13px; line-height: 1.7; }
+  .verline { font-size: 14px; margin: 14px 0 4px; }
+  .verline b { color: #16a34a; font-weight: 600; }
+  .notes {
+    margin: 14px auto 0; padding: 12px 16px; text-align: left;
+    background: #f9fafb; border-radius: 8px; font-size: 13px;
+    color: #374151; line-height: 1.8; max-width: 420px; white-space: pre-line;
+  }
+  .btns { margin-top: 26px; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 10px 26px; border-radius: 8px; font-size: 14px;
+    cursor: pointer; border: 1px solid transparent; text-decoration: none;
+  }
+  .btn-primary { background: #2563eb; color: #fff; }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-ghost { background: #fff; color: #374151; border-color: #d1d5db; }
+  .btn-ghost:hover { background: #f9fafb; }
+  .force {
+    margin-top: 18px; padding: 10px 14px; border-radius: 8px;
+    background: #fef2f2; color: #b91c1c; font-size: 13px; line-height: 1.7;
+  }
+  .skip { margin-top: 22px; }
+  .skip a { color: #9ca3af; font-size: 12px; text-decoration: none; border-bottom: 1px dashed #d1d5db; }
+  .foot { margin-top: 24px; padding-top: 14px; border-top: 1px solid #f3f4f6; }
+  .foot .dim { font-size: 12px; }
+  .sha { margin-top: 8px; font-size: 11px; color: #9ca3af; word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="card" id="app"></div>
+
+<script src="version.js"></script>
+<script>
+'use strict';
+/**
+ * 双击启动.html —— 脱敏工具入口（更新检查与跳转）
+ *
+ * 设计约束（勿破坏）：
+ *  1. 「脱敏工具.html」本体零网络请求的合规属性不动——所有联网逻辑只在本启动器里，
+ *     且仅加载一个静态 manifest.js（只读版本元数据，不发送任何数据）。
+ *  2. 检查失败/超时/断网 → 一律静默进入本地工具，绝不阻挡使用。
+ *  3. 远端字符串只进 textContent，不进 innerHTML。
+ *
+ * manifest.js 格式（由发版时上传，见 docs/浏览器形态简化分发方案.md）：
+ *   window.DESK_UPDATE_MANIFEST = {
+ *     version: '3.3.0', date: '2026-11-20', notes: '……',
+ *     mandatoryBelow: '3.2.0',
+ *     download: 'https://…/脱敏工具v3.3.0.zip', sha256: '…'
+ *   };
+ */
+
+/* ============ 发版前需要配置的唯一地方 ============
+ * 更新源 URL 列表（静态 HTTPS 地址，逐个并行尝试，先返回者生效）。
+ * 为空 = 不检查更新，启动器退化为直通入口（周六先发包、托管后补配置时用）。
+ * 托管定了之后：把地址填进下面的数组，重新执行 node build.js --pkg 打新包。
+ */
+var UPDATE_SOURCES = [
+  // 2026-11-13 决策：暂不启用自动更新渠道（海外托管有合规风险）。
+  // 未来公司网关上传空间到位后，在此填入网关 manifest 地址并升版本号发 v3.5：
+  // 'https://网关地址/desensitizer/manifest.js'
+];
+
+/* 检查总时限（毫秒）：到点即放弃检查、直接进入工具 */
+var CHECK_DEADLINE_MS = 2500;
+
+/* ---------- 以下为实现，一般不需要改 ---------- */
+
+var PAYLOAD_PAGE = '脱敏工具.html';
+
+/* 测试通道：URL 加 ?src=<地址> 可临时指定更新源（逗号分隔多个），不影响默认配置 */
+(function () {
+  var m = /(?:\?|&)src=([^&]+)/.exec(location.search);
+  if (!m) return;
+  try {
+    var list = decodeURIComponent(m[1]).split(',').filter(Boolean);
+    if (list.length) UPDATE_SOURCES = list;
+  } catch (e) { /* 忽略非法参数 */ }
+})();
+
+function localVersion() {
+  var v = window.TOOL_VERSION || '';
+  return v.replace(/^v/i, '').trim();
+}
+
+/* '3.2' / '3.2.0' → [3,2,0]，容错非法输入返回 null */
+function parseVer(s) {
+  var m = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(s || '').replace(/^v/i, '').trim());
+  if (!m) return null;
+  return [+m[1], +(m[2] || 0), +(m[3] || 0)];
+}
+
+function cmpVer(a, b) {
+  var x = parseVer(a), y = parseVer(b);
+  if (!x || !y) return 0;
+  for (var i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1; }
+  return 0;
+}
+
+function enterTool() { location.replace(PAYLOAD_PAGE); }
+
+var app = document.getElementById('app');
+var decided = false;
+
+function clearCard() {
+  while (app.firstChild) app.removeChild(app.firstChild);
+}
+
+function el(tag, cls, text) {
+  var n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+/* 阶段一：检查中 */
+function renderChecking() {
+  clearCard();
+  app.appendChild(el('div', 'spin'));
+  app.appendChild(el('h1', null, '正在启动脱敏工具'));
+  app.appendChild(el('p', 'dim', '正在检查是否有新版本…'));
+  var skip = el('p', 'skip');
+  var a = el('a', null, '跳过检查，直接进入 →');
+  a.href = 'javascript:void(0)';
+  a.onclick = function () { decided = true; enterTool(); };
+  skip.appendChild(a);
+  app.appendChild(skip);
+}
+
+/* 阶段二：有新版本 */
+function renderUpdate(manifest) {
+  decided = true;
+  clearCard();
+  var forced = manifest.mandatoryBelow && cmpVer(localVersion(), manifest.mandatoryBelow) < 0;
+
+  app.appendChild(el('h1', null, '发现新版本'));
+  var line = el('p', 'verline');
+  line.appendChild(document.createTextNode('最新版 '));
+  line.appendChild(el('b', null, 'v' + manifest.version));
+  if (manifest.date) line.appendChild(document.createTextNode('（' + manifest.date + ' 发布）'));
+  line.appendChild(document.createTextNode('　｜　当前 v' + (localVersion() || '未知')));
+  app.appendChild(line);
+
+  if (manifest.notes) app.appendChild(el('div', 'notes', manifest.notes));
+
+  var btns = el('div', 'btns');
+  var dl = el('a', 'btn btn-primary', '下载新版本（zip）');
+  dl.href = manifest.download || '#';
+  dl.target = '_blank';
+  dl.rel = 'noopener';
+  btns.appendChild(dl);
+  if (!forced) {
+    var go = el('button', 'btn btn-ghost', '继续使用当前版本');
+    go.onclick = enterTool;
+    btns.appendChild(go);
+  }
+  app.appendChild(btns);
+
+  if (forced) {
+    app.appendChild(el('div', 'force',
+      '当前版本存在已确认的缺陷（如个别字段漏脱敏），不建议继续用于正式文件。' +
+      '请下载新版本：解压后从新文件夹的「双击启动」进入，旧文件夹可删除。'));
+  } else {
+    app.appendChild(el('p', 'dim',
+      '下载后解压到任意位置，以后从新文件夹的「双击启动」进入即可，旧文件夹可删除。'));
+  }
+
+  if (manifest.sha256) app.appendChild(el('p', 'sha', 'SHA256：' + manifest.sha256));
+
+  var foot = el('div', 'foot');
+  foot.appendChild(el('p', 'dim',
+    '本次检查只读取了上方的版本信息，不上传、不发送任何数据；' +
+    '脱敏工作页面（脱敏工具.html）本身零网络请求。'));
+  app.appendChild(foot);
+}
+
+function validManifest(m) {
+  return !!(m && typeof m === 'object' && m.version && parseVer(m.version) && m.download);
+}
+
+/* 主流程 */
+function main() {
+  if (!UPDATE_SOURCES.length) { enterTool(); return; }        // 未配置更新源：直通
+  if (!localVersion()) { enterTool(); return; }               // 本地 version.js 缺失：不猜，直通
+
+  renderChecking();
+
+  var done = false;
+  function finish(manifest) {
+    if (done || decided) return;
+    done = true;
+    if (validManifest(manifest) && cmpVer(manifest.version, localVersion()) > 0) renderUpdate(manifest);
+    else enterTool();                                          // 已是最新 / 数据无效：进入工具
+  }
+
+  /* 并行注入所有更新源，先返回者生效；总超时后直通 */
+  for (var i = 0; i < UPDATE_SOURCES.length; i++) {
+    (function (url) {
+      var s = document.createElement('script');
+      s.src = url + (url.indexOf('?') >= 0 ? '&' : '?') + '_=' + Date.now();
+      s.onload = function () { finish(window.DESK_UPDATE_MANIFEST); };
+      s.onerror = function () { /* 单源失败等其余源或总超时 */ };
+      document.head.appendChild(s);
+    })(UPDATE_SOURCES[i]);
+  }
+  setTimeout(function () { finish(null); }, CHECK_DEADLINE_MS);
+}
+
+main();
+</script>
+</body>
+</html>

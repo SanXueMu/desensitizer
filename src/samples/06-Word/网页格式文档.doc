@@ -1,0 +1,18 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=gb2312">
+<title>文件处理单</title>
+</head>
+<body bgcolor="#ffffff">
+<table class="a">
+<tr><td>文件标题</td><td>关于规范客户信息管理的通知</td></tr>
+<tr><td>来文单位</td><td>某某市分公司</td></tr>
+<tr><td>承办人</td><td>张三　联系电话：13800138000</td></tr>
+<tr><td>收文日期</td><td>2025-03-12</td></tr>
+<tr><td>正文摘要</td><td>请各单位按客户经理李四（lisi@example.com）反馈的清单核对，
+涉及地址：某某省某某市某某路 88 号，身份证号 110101199003074512。</td></tr>
+</table>
+<p>备注：本文件由办公系统导出，扩展名虽为 .doc，实际是网页格式。</p>
+</body>
+</html>

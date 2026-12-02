@@ -1,0 +1,192 @@
+# GitHub Actions —— 构建 Windows exe（macOS 上无法交叉编译时的最优解）
+#
+# 为什么用 GitHub Actions：
+#   Windows 原生包必须链接 MSVC 运行时与 Windows SDK，macOS 上无法交叉编译
+#   （实测 rustup target add 能装，但 ring 的 C 代码找不到 assert.h 直接崩）。
+#   GitHub 的 windows-latest runner 免费、自带 VS Build Tools，是最省事的路。
+#
+# 触发方式：
+#   1. Actions 页面手动点 "Run workflow"（workflow_dispatch）
+#   2. 推 tag（v4.0.0 之类）自动构建并创建 Release
+#
+# 产物：
+#   - artifact：脱敏工具-windows-exe（保留 90 天）
+#   - tag 触发时：自动创建 Release 并附 exe
+
+name: 构建 Windows 安装包
+
+on:
+  # 手动触发（推荐日常用）
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（如 4.0.0），留空则读 src/version.json'
+        required: false
+        type: string
+  # 推 tag 自动构建 + 发 Release
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write       # 创建 Release 需要
+
+env:
+  RUST_VERSION: '1.100.1'
+
+jobs:
+  # ---------------------------------------------------------------- 先跑测试
+  test:
+    name: 运行测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 运行全部测试套件
+        working-directory: src
+        run: |
+          node test/run.js
+          node test/word.js
+          node test/sniff.js
+          node test/pdf.js
+          node test/pdf-redact.js
+          node test/pdf-cover.js
+          node test/restore.js
+          node test/ui-probe.js
+          node test/update-chain.js
+          node test/baseline.js
+        # 测试有失败就让整个流程停下来，不把坏包发出去
+
+  # ---------------------------------------------------------------- 构建 exe
+  build-windows:
+    name: 构建 exe
+    needs: [test]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # Rust 工具链（windows-latest 预装了 VS Build Tools，不用额外装）
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: 缓存 cargo 依赖（大幅加快二次构建）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            shell/src-tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('shell/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: 安装 Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      # 🚨 关键步骤：payload.html 在 .gitignore 里（构建产物），
+      # 但 Rust 用 include_str! 在编译期读它，缺了直接编译失败。
+      # 所以必须先构建载荷再同步进壳。
+      - name: 构建 HTML 载荷
+        run: node src/build.js
+
+      - name: 同步载荷进 Tauri 壳
+        run: node shell/sync-payload.js
+
+      # 公钥必须在编译前烧进 signature.rs，否则客户端验签失败。
+      #
+      # ⚠️ GitHub Actions 限制：secrets 不能直接写在 if 条件里
+      #    （会报 Unrecognized named-value: 'secrets'）。
+      #    所以先把 secret 提升到 job 级 env，再用 env 判断。
+      #    没配 secret 时这个 secret 展开为空串，命令仍然成功（只是不同步公钥），
+      #    这样"只出包、不启用自动更新"的场景也能正常构建。
+      - name: 同步签名公钥（可选）
+        env:
+          MANIFEST_SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        shell: pwsh
+        run: |
+          if ($env:MANIFEST_SIGNING_KEY) {
+            Write-Host "检测到签名密钥，同步公钥进 signature.rs"
+            node src/tools/keys.js sync
+            if ($LASTEXITCODE -ne 0) { throw "公钥同步失败" }
+          } else {
+            Write-Host "未配置 SIGNING_KEY secret，跳过公钥同步（不影响出包）"
+          }
+
+      - name: 构建 exe
+        working-directory: shell/src-tauri
+        # --bundles nsis：显式只做 NSIS 安装包。
+        # tauri.conf.json 里 targets 是 [nsis, dmg, app]，Tauri 会按平台过滤，
+        # 但显式指定更快、日志更干净，也避免将来配置变动带来的意外。
+        run: cargo tauri build --bundles nsis
+
+      - name: 定位产物
+        id: find
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "shell/src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "没找到 exe 产物" }
+          Write-Host "找到：$($exe.FullName)"
+          Write-Host "大小：$([math]::Round($exe.Length/1MB,2)) MB"
+          echo "path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
+          echo "name=$($exe.Name)" >> $env:GITHUB_OUTPUT
+
+      - name: 计算 SHA-256
+        id: hash
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash -Path "${{ steps.find.outputs.path }}" -Algorithm SHA256).Hash.ToLower()
+          Write-Host "SHA256：$h"
+          echo "sha256=$h" >> $env:GITHUB_OUTPUT
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 脱敏工具-windows-exe
+          path: shell/src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 90
+
+      - name: 写入构建摘要
+        shell: pwsh
+        run: |
+          @"
+          ## 构建完成 ✅
+
+          | 项目 | 值 |
+          |---|---|
+          | 文件 | `${{ steps.find.outputs.name }}` |
+          | SHA-256 | `${{ steps.hash.outputs.sha256 }}` |
+
+          下载方式：本页面底部 **Artifacts** → `脱敏工具-windows-exe`
+          "@ >> $env:GITHUB_STEP_SUMMARY
+
+      # ---------------------------------------------------------------- 发 Release（仅 tag 触发）
+      - name: 创建 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: shell/src-tauri/target/release/bundle/nsis/*.exe
+          generate_release_notes: true
+          body: |
+            ## 脱敏工具 Windows 版
+
+            SHA-256：`${{ steps.hash.outputs.sha256 }}`
+
+            ### 安装说明
+            1. 下载下方的 `.exe` 文件
+            2. 双击安装（按当前用户安装，不需要管理员权限）
+            3. 卸载：设置 → 应用 → 已安装的应用 → 脱敏工具
+
+            ### 安全说明
+            - 本工具**纯本地运行**，文件不出浏览器，无任何网络请求
+            - 内容安全策略 `connect-src 'none'`，从技术上杜绝上传
+            - 如有杀毒软件误报，属正常（未购买代码签名证书）

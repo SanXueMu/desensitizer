@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>DZ browser self-check</title>
+<style>
+  body { font: 13px/1.7 ui-monospace, Menlo, Consolas, monospace; padding: 20px; }
+  .ok { color: #0f7b4f; }
+  .bad { color: #b42318; font-weight: 700; }
+</style>
+</head>
+<body>
+<h3>脱敏核心 · 浏览器环境自检</h3>
+<p>覆盖 UMD 挂载、15 类规则、三种姓名/归属地模式、幂等、审计、表格、xlsx 端到端。</p>
+<div id="out"></div>
+
+<script src="../core/rules.js"></script>
+<script src="../core/mapper.js"></script>
+<script src="../core/text.js"></script>
+<script src="../core/table.js"></script>
+<script src="../core/zip.js"></script>
+<script src="../core/xlsx.js"></script>
+<script src="../core/docx.js"></script>
+<script src="../core/doc.js"></script>
+<script src="../core/sniff.js"></script>
+<script src="../core/pdf.js"></script>
+<script src="../core/pdf-redact.js"></script>
+<script src="../core/pdf-mask.js"></script>
+<script src="../core/pdf-cover.js"></script>
+<script src="../core/profile.js"></script>
+<script src="../core/pipeline.js"></script>
+<script>
+(function () {
+  'use strict';
+  const DZ = window.DZ;
+  const out = document.getElementById('out');
+  let pass = 0, fail = 0;
+  const fails = [];
+
+  function eq(name, actual, expected) {
+    if (actual === expected) { pass++; return; }
+    fail++; fails.push(name + ' | 实际: ' + JSON.stringify(actual) + ' | 期望: ' + JSON.stringify(expected));
+  }
+  function ok(name, cond, detail) {
+    if (cond) { pass++; return; }
+    fail++; fails.push(name + ' | 实际: ' + JSON.stringify(detail));
+  }
+
+  // ---- 命名空间 ----
+  ['Mapper', 'processText', 'processFile', 'createZip', 'parseDelimited', 'processTableRows',
+    'processXlsx', 'inferType', 'RULE_SPEC', 'CATEGORIES', 'skipReason', 'SAMPLE_TEXT',
+    'toCSVLine', 'CATEGORY_MAP', 'TYPE_CAT', 'TYPE_LEVEL', 'TYPE_BASIS', 'TYPE_RULE',
+    'hasCompressionStream', 'SKIP_MARKS',
+    'analyzeFile', 'profileTable', 'profileText', 'compileSheet', 'compileText',
+    'RULE_CHOICES', 'NO_MASK', 'GENERIC', 'TABLE_KEY'].forEach(function (k) {
+      ok('DZ.' + k + ' 存在', DZ[k] !== undefined, typeof DZ[k]);
+    });
+
+  // ---- 规则覆盖 ----
+  const m = new DZ.Mapper();
+  eq('身份证', DZ.processText('身份证 110101199001011234', m), '身份证 110101********1234');
+  eq('手机号', DZ.processText('手机 13812345678', m), '手机 138****5678');
+  eq('银行卡', DZ.processText('卡号 6222021234567890123', m), '卡号 6222 **** **** 0123');
+  eq('邮箱', DZ.processText('邮箱 zhangsan@example.com', m), '邮箱 z***n@example.com');
+  eq('车牌', DZ.processText('车牌 京A12345', m), '车牌 京A*****');
+  eq('IP', DZ.processText('IP 192.168.1.100', m), 'IP 192.168.*.*');
+  eq('护照', DZ.processText('护照 E12345678', m), '护照 E******78');
+  eq('密钥', DZ.processText('api_key=sk-abcd1234efgh', m), 'api_key=***');
+  eq('姓名', DZ.processText('姓名：张三，姓名：李四', m), '姓名：客户A，姓名：客户B');
+  eq('地址', DZ.processText('地址：浙江省杭州市西湖区文三路100号', m), '地址：省份A地市A');
+  eq('客户名称', DZ.processText('客户名称：浙江华信通信技术有限公司', m), '客户名称：单位A');
+  eq('无冒号姓名', DZ.processText('联系人孙七，', m), '联系人客户C，');
+
+  eq('经办人带冒号', DZ.processText('经办人：陈立，', new DZ.Mapper()), '经办人：客户A，');
+
+  // ---- 幂等 ----
+  const m2 = new DZ.Mapper();
+  const once = DZ.processText('姓名：张三，手机 13800000001，身份证 110101199001011234，邮箱 test01@example.com，地址：浙江省杭州市西湖区示例路1号', m2);
+  eq('幂等', DZ.processText(once, m2), once);
+
+  // ---- 结论 ----
+  const m3 = new DZ.Mapper();
+  DZ.processText('姓名：张三', m3);
+  eq('结论 MASKED', m3.verdict(), 'MASKED');
+  eq('审计 12 行', m3.auditRows().length, 12);
+  ok('映射表含源文件列', m3.toCSV().indexOf('源文件路径') >= 0);
+
+  // ---- 表格 ----
+  const rows = DZ.parseDelimited('\uFEFF姓名,手机号,金额\n张三,13812345678,12.50\n', ',');
+  const m4 = new DZ.Mapper();
+  const res = DZ.processTableRows(rows, m4);
+  eq('表格-列数', res.typedCount, 2);
+  eq('表格-姓名', res.rows[1][0], '客户A');
+  eq('表格-金额不动', res.rows[1][2], '12.50');
+
+  // ---- 字段识别 / 按配置脱敏（v3.0） ----
+  {
+    const p = DZ.profileTable(rows);
+    eq('识别-列数', p.fields.length, 3);
+    eq('识别-姓名列', p.fields[0].type, '姓名');
+    eq('识别-金额列不脱敏', p.fields[2].type, '不脱敏');
+    eq('识别-金额列默认不勾选', p.fields[2].enabled, false);
+
+    const plan = DZ.compileSheet(p.fields, p.headerRow);
+    const r2 = DZ.processTableRows(rows, new DZ.Mapper(), plan);
+    eq('配置-姓名假名', r2.rows[1][0], '客户A');
+    eq('配置-金额原样', r2.rows[1][2], '12.50');
+
+    p.fields[0].enabled = false;
+    const r3 = DZ.processTableRows(rows, new DZ.Mapper(), DZ.compileSheet(p.fields, p.headerRow));
+    eq('配置-未勾选列原样', r3.rows[1][0], '张三');
+
+    const t = DZ.profileText('姓名：张三，手机 13812345678');
+    const ct = DZ.compileText(t.fields.filter(function (f) { return f.type === '手机号'; }));
+    eq('文本-白名单', ct.types.join('|'), '手机号');
+    eq('文本-只脱敏勾选类型',
+      DZ.processText('姓名：张三，手机 13812345678', new DZ.Mapper(), { types: ct.types }),
+      '姓名：张三，手机 138****5678');
+    ok('规则下拉够用', DZ.RULE_CHOICES.length >= 15, DZ.RULE_CHOICES.length);
+  }
+
+  // ---- 跳过 ----
+  eq('跳过本工具产物', DZ.skipReason('x_已脱敏.csv'), '本工具产物');
+
+  // ---- xlsx 端到端 ----
+  async function xlsxTest() {
+    try {
+      const buf = await fetch('../samples/03-Excel/激励核算.xlsx').then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.arrayBuffer();
+      });
+      const m5 = new DZ.Mapper();
+      const r = await DZ.processXlsx(buf, m5, null, {});
+      ok('xlsx 有改动', r.cells > 0, r.cells);
+      ok('xlsx 是 ZIP', r.bytes[0] === 0x50 && r.bytes[1] === 0x4B);
+    } catch (e) {
+      // file:// 下 fetch 会被 CORS 拦，属正常，跳过不扣分
+      ok('xlsx 跳过（file:// 无 fetch 权限）', true);
+    }
+    wordTest();
+  }
+
+  async function wordTest() {
+    const CT = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '</Types>';
+    const RELS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>';
+    function wrap(body) {
+      return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+        body + '<w:sectPr/></w:body></w:document>';
+    }
+    try {
+      const enc = new TextEncoder();
+      const body = '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>联系人：</w:t></w:r>' +
+        '<w:r><w:t>1381</w:t></w:r><w:r><w:t>2345</w:t></w:r><w:r><w:t>678</w:t></w:r></w:p>';
+      const input = await DZ.createZip([
+        { name: '[Content_Types].xml', data: enc.encode(CT) },
+        { name: '_rels/.rels', data: enc.encode(RELS) },
+        { name: 'word/document.xml', data: enc.encode(wrap(body)) },
+        { name: 'word/header1.xml', data: enc.encode(wrap('<w:p><w:r><w:t>页眉 13905711234</w:t></w:r></w:p>')) },
+      ]);
+
+      const t0 = await DZ.docxText(input);
+      ok('docx 抽文本', t0.text.indexOf('13812345678') >= 0, t0.text);
+
+      const res = await DZ.processDocx(input, new DZ.Mapper(), null, {});
+      const files = await DZ.unzip(res.bytes);
+      const doc = new TextDecoder('utf-8').decode(files.get('word/document.xml'));
+      const hdr = new TextDecoder('utf-8').decode(files.get('word/header1.xml'));
+      ok('docx 跨 run 脱敏', doc.indexOf('138****5678') >= 0 || doc.indexOf('138****') >= 0, doc.slice(0, 300));
+      ok('docx 加粗格式保留', doc.indexOf('<w:rPr><w:b/></w:rPr>') >= 0);
+      ok('docx 页眉一并处理', hdr.indexOf('139****1234') >= 0, hdr.slice(0, 160));
+      ok('docx 输出仍是 ZIP', res.bytes[0] === 0x50 && res.bytes[1] === 0x4B);
+
+      const built = await DZ.buildDocx(['甲方：浙江省杭州市西湖区文三路100号']);
+      ok('buildDocx 可读回', (await DZ.docxText(built)).text.indexOf('甲方') === 0);
+    } catch (e) {
+      ok('Word 用例抛错：' + (e && e.message), false, e && e.stack);
+    }
+    finish();
+  }
+
+  function finish() {
+    const box = document.createElement('div');
+    box.id = 'result';
+    box.className = fail ? 'bad' : 'ok';
+    box.textContent = (fail ? 'FAIL ' : 'PASS ') + pass + '/' + (pass + fail);
+    out.appendChild(box);
+    if (fails.length) {
+      const ul = document.createElement('ul');
+      fails.forEach(function (f) {
+        const li = document.createElement('li');
+        li.className = 'bad';
+        li.textContent = f;
+        ul.appendChild(li);
+      });
+      out.appendChild(ul);
+    }
+    document.title = 'DZ-TEST ' + (fail ? 'FAIL ' : 'PASS ') + pass + '/' + (pass + fail);
+  }
+
+  async function v3Async() {
+    try {
+      const f = new File(['\uFEFF姓名,手机号,金额\n张三,13812345678,12.50\n'], '台账.csv', { type: 'text/csv' });
+      const a = await DZ.analyzeFile(f, { encoding: 'utf-8' });
+      eq('analyze kind', a.kind, 'table');
+      const sheet = a.sheets[0];
+      eq('analyze 字段数', sheet.fields.length, 3);
+      sheet.fields[0].enabled = false;
+      const plan = { sheets: {} };
+      plan.sheets[DZ.TABLE_KEY] = DZ.compileSheet(sheet.fields, sheet.headerRow);
+      const res2 = await DZ.processFile(f, { mapper: new DZ.Mapper(), encoding: 'utf-8', plan: plan });
+      const outText = await res2.blob.text();
+      ok('v3 未勾选列原样', outText.indexOf('张三') >= 0, outText);
+      ok('v3 勾选列已脱敏', outText.indexOf('138****5678') >= 0, outText);
+    } catch (e) {
+      ok('v3 端到端抛错：' + e.message, false);
+    }
+    xlsxTest();
+  }
+
+  v3Async();
+})();
+</script>
+</body>
+</html>

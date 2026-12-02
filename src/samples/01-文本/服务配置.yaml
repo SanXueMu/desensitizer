@@ -1,0 +1,17 @@
+server:
+  host: 172.16.0.5
+  port: 8443
+
+datasource:
+  url: jdbc:mysql://10.0.12.34:3306/biz
+  password: Yaml@2026
+
+notify:
+  owner: 周八
+  phone: 18800002222
+  email: zhou.ba@example.net
+  address: 广东省深圳市南山区科技园8号
+
+auth:
+  api_key: sk-yaml-778899
+  token: yaml-token-abcdef

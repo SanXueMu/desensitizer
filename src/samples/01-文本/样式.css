@@ -1,0 +1,19 @@
+/* 页面样式
+ * 维护人：李四 <li.si@corp-example.com.cn>
+ * 客户定制：京A12345 项目的主题色
+ */
+
+:root {
+  --brand: #2563eb;
+  --text: #1b1f27;
+}
+
+.hero {
+  /* 备用联系人 周八 18800002222 */
+  background: var(--brand);
+  color: #fff;
+}
+
+.footer::after {
+  content: "服务支持：13900000002";
+}

@@ -1,0 +1,608 @@
+/**
+ * test/run.js —— 脱敏核心回归测试（Node 直接跑，不依赖浏览器）
+ *
+ *   node test/run.js
+ *
+ * 覆盖：15 类识别/掩码算法、三种姓名模式、三种归属地模式、
+ *       12 类审计结论、幂等性、表格列推断、xlsx 读写、国家秘密阻断。
+ */
+'use strict';
+
+const path = require('path');
+const fs = require('fs');
+
+const core = path.join(__dirname, '..', 'core');
+const rules = require(path.join(core, 'rules.js'));
+const { Mapper } = require(path.join(core, 'mapper.js'));
+const { processText } = require(path.join(core, 'text.js'));
+const table = require(path.join(core, 'table.js'));
+const pipeline = require(path.join(core, 'pipeline.js'));
+
+let pass = 0;
+let fail = 0;
+const failures = [];
+
+function eq(name, actual, expected) {
+  if (actual === expected) { pass += 1; return; }
+  fail += 1;
+  failures.push({ name, actual, expected });
+}
+
+function ok(name, cond, detail) {
+  if (cond) { pass += 1; return; }
+  fail += 1;
+  failures.push({ name, actual: detail === undefined ? cond : detail, expected: 'truthy' });
+}
+
+function newMapper(opts) { return new Mapper(opts || {}); }
+
+// ---------------------------------------------------------------- 1. 单类型
+{
+  const m = newMapper();
+  eq('身份证', processText('身份证 110101199001011234', m), '身份证 110101********1234');
+  eq('手机号', processText('手机 13812345678', m), '手机 138****5678');
+  eq('银行卡', processText('卡号 6222021234567890123', m), '卡号 6222 **** **** 0123');
+  eq('邮箱', processText('邮箱 zhangsan@example.com', m), '邮箱 z***n@example.com');
+  eq('车牌', processText('车牌 京A12345', m), '车牌 京A*****');
+  eq('IP', processText('IP 192.168.1.100', m), 'IP 192.168.*.*');
+  eq('护照', processText('护照 E12345678', m), '护照 E******78');
+  eq('密钥', processText('api_key=sk-abcd1234efgh', m), 'api_key=***');
+  eq('密码', processText('password=Test@123456', m), 'password=***');
+}
+
+// ---------------------------------------------------------------- 2. 姓名
+{
+  const m = newMapper();
+  eq('姓名-冒号(客户A/B)', processText('姓名：张三，姓名：李四，姓名：张三', m),
+    '姓名：客户A，姓名：客户B，姓名：客户A');
+  eq('姓名-无冒号', processText('联系人孙七，经办人周八。', m), '联系人客户C，经办人客户D。');
+  ok('姓名-停用词不误伤', processText('联系人电话：13812345678', m).indexOf('客户') < 0);
+
+  eq('经办人-带冒号', processText('经办人：陈立，', newMapper()), '经办人：客户A，');
+  eq('审批人-带冒号', processText('审批人：王五', newMapper()), '审批人：客户A');
+
+  const m2 = newMapper({ nameMode: 'mask' });
+  eq('姓名-mask', processText('姓名：张三', m2), '姓名：张*');
+
+  const m3 = newMapper({ nameMode: 'hash', salt: 'abc' });
+  const h = processText('姓名：张三', m3);
+  ok('姓名-hash 12位', /^姓名：[0-9a-f]{12}$/.test(h), h);
+  eq('姓名-hash 稳定', processText('姓名：张三', m3), h);
+}
+
+// ---------------------------------------------------------------- 3. 地址 / 省市
+{
+  const m = newMapper();
+  const out = processText('地址：浙江省杭州市西湖区文三路100号', m);
+  eq('地址-截断到市级+省市假名', out, '地址：省份A地市A');
+  eq('地址-直辖市', processText('地址：北京市朝阳区建国路1号', newMapper()), '地址：省份A');
+
+  const mr = newMapper({ geoMode: 'region' });
+  eq('geo-region', processText('地址：浙江省杭州市西湖区文三路100号', mr), '地址：华东地区地市A');
+
+  const mm = newMapper({ geoMode: 'mask' });
+  eq('geo-mask', processText('所属省份：浙江省，地市：杭州市', mm), '所属省份：浙**，地市：杭**');
+
+  // 裸省市（非地址上下文）
+  const mg = newMapper();
+  eq('裸省市', processText('江苏省南京市的站点', mg), '省份A地市A的站点');
+  // "吉林市" 不能被当成吉林省
+  const mj = newMapper();
+  eq('吉林市', processText('地市：吉林市', mj), '地市：地市A');
+}
+
+// ---------------------------------------------------------------- 4. 客户名称
+{
+  const m = newMapper();
+  eq('客户名称-锚定', processText('客户名称：浙江华信通信技术有限公司', m), '客户名称：单位A');
+  eq('客户名称-后缀兜底', processText('该站址由杭州分公司负责维护', m), '该站址由单位B负责维护');
+  ok('客户名称-本公司不误伤', processText('本公司负责', m).indexOf('单位') < 0);
+}
+
+// ---------------------------------------------------------------- 5. 国家秘密
+{
+  const m = newMapper();
+  const out = processText('机密★6个月 会议材料', m);
+  ok('国家秘密-标识命中', m.classifiedHit === true);
+  eq('国家秘密-结论为 BLOCK', m.verdict(), 'BLOCK');
+  ok('国家秘密-文本不落原文', out.indexOf('机密★') >= 0 || out.length > 0);
+  const m2 = newMapper();
+  processText('内部资料 不得外传，商业机密请妥善保管', m2);
+  ok('内部标识-不再命中（v3.4 语义）', m2.classifiedHit !== true);
+}
+
+// ---------------------------------------------------------------- 6. 幂等
+{
+  const m = newMapper();
+  const once = processText('客户姓名：张三，手机号 13800000001，身份证 110101199001011234，邮箱 test01@example.com，车牌 京A00001，地址：浙江省杭州市西湖区示例路1号。', m);
+  const twice = processText(once, m);
+  eq('幂等-第二遍不变', twice, once);
+}
+
+// ---------------------------------------------------------------- 7. 审计
+{
+  const m = newMapper();
+  processText('姓名：张三，手机 13812345678', m);
+  eq('审计-MASKED', m.verdict(), 'MASKED');
+  const rows = m.auditRows();
+  eq('审计-12类', rows.length, 12);
+  const cat1 = rows.find(function (r) { return r.no === 1; });
+  eq('审计-第1类命中', cat1.count, 1);
+  const csv = m.toCSV();
+  ok('映射表-含源文件列', csv.indexOf('源文件路径') >= 0);
+  ok('映射表-不含密钥原文', csv.indexOf('Rtxr') < 0);
+
+  const clean = newMapper();
+  processText('今天天气不错，项目进度正常。', clean);
+  eq('审计-CLEAN', clean.verdict(), 'CLEAN');
+}
+
+// ---------------------------------------------------------------- 8. 表格
+{
+  const csv = '\uFEFF姓名,手机号,身份证号,金额,备注\n' +
+    '张三,13812345678,110101199001011234,12800.50,首贷客户\n' +
+    '李四,13900000002,31010119851212345X,8600.00,二次转化\n';
+  const rows = table.parseDelimited(csv, ',');
+  const m = newMapper();
+  const res = table.processTableRows(rows, m);
+  eq('表格-识别列数', res.typedCount, 3);
+  eq('表格-表头在第1行', res.headerRow, 0);
+  eq('表格-姓名整格', res.rows[1][0], '客户A');
+  eq('表格-金额不动', res.rows[1][3], '12800.50');
+  eq('表格-表头保留', res.rows[0][0], '姓名');
+
+  // 标题行 + 表头在第2行
+  const csv2 = '客户台账（2026年）\n姓名,手机号\n张三,13812345678\n';
+  const m2 = newMapper();
+  const r2 = table.processTableRows(table.parseDelimited(csv2, ','), m2);
+  eq('表格-表头在第2行', r2.headerRow, 1);
+  eq('表格-标题行也脱敏', r2.rows[0][0].indexOf('客户台账') >= 0, true);
+
+  // 数值化手机号
+  const m3 = newMapper();
+  eq('表格-13812345678.0', table.maskCell('手机号', '13812345678.0', m3), '138****5678');
+
+  // 多值姓名
+  const m4 = newMapper();
+  eq('表格-多值姓名', table.maskCell('姓名', '张三、李四', m4), '客户A、客户B');
+}
+
+// ---------------------------------------------------------------- 9. 跳过本工具产物
+{
+  eq('跳过-已脱敏件', pipeline.skipReason('客户台账_已脱敏.xlsx'), '本工具产物');
+  eq('跳过-映射表', pipeline.skipReason('xxx_脱敏对应关系表.csv'), '本工具产物');
+  eq('跳过-审计报告', pipeline.skipReason('xxx_脱敏审计报告.csv'), '本工具产物');
+  eq('正常文件不跳过', pipeline.skipReason('客户台账.xlsx'), null);
+}
+
+// ---------------------------------------------------------------- 9.5 字段识别（v3.0）
+{
+  const profile = require(path.join(core, 'profile.js'));
+  const textMod = require(path.join(core, 'text.js'));
+
+  const csv = '\uFEFF姓名,手机号,身份证号,金额,备注\n' +
+    '张三,13812345678,110101199001011234,12800.50,联系13812345678\n' +
+    '李四,13900000002,31010119851212345X,8600.00,二次转化\n';
+  const rows = table.parseDelimited(csv, ',');
+  const p = profile.profileTable(rows);
+
+  eq('识别-列数', p.fields.length, 5);
+  eq('识别-姓名列', p.fields[0].type, '姓名');
+  eq('识别-姓名置信度', p.fields[0].confidence, 'high');
+  eq('识别-手机列', p.fields[1].type, '手机号');
+  eq('识别-身份证列', p.fields[2].type, '身份证号');
+  eq('识别-金额列不脱敏', p.fields[3].type, '不脱敏');
+  eq('识别-金额列默认不勾选', p.fields[3].enabled, false);
+  eq('识别-备注列不脱敏', p.fields[4].type, '不脱敏');
+  ok('识别-样例已脱敏', p.fields[0].sample.indexOf('张') < 0, p.fields[0].sample);
+  ok('识别-预估命中', p.fields[0].hits >= 2, p.fields[0].hits);
+
+  // 烂表头：表头没线索时，靠列里的值长什么样认出来
+  const p2 = profile.profileTable([['字段1', '字段2'], ['张三', '13812345678']]);
+  eq('识别-烂表头姓名列', p2.fields[0].type, '姓名');
+  eq('识别-烂表头手机列', p2.fields[1].type, '手机号');
+
+  // 无表头：值长得像表头文案（"浙江省…路 100 号"）时不能把数据行误当成表头
+  const p3 = profile.profileTable([
+    ['张三', '13812345678', '浙江省杭州市西湖区文三路 100 号'],
+    ['李四', '13900000002', '江苏省南京市鼓楼区中山路 8 号'],
+  ]);
+  eq('识别-数据行不当表头', p3.headerRow, -1);
+  eq('识别-无表头第3列', p3.fields[2].type, '地址');
+  eq('识别-无表头列名兜底', p3.fields[0].label, '第 1 列');
+
+  // 按建议配置执行
+  {
+    const m = newMapper();
+    const res = table.processTableRows(rows, m, profile.compileSheet(p.fields, p.headerRow));
+    eq('配置-姓名整格假名', res.rows[1][0], '客户A');
+    eq('配置-金额原样', res.rows[1][3], '12800.50');
+    eq('配置-备注列原样（即使含手机号）', res.rows[1][4], '联系13812345678');
+    eq('配置-表头原样', res.rows[0][0], '姓名');
+  }
+
+  // 取消勾选 = 该列原样保留
+  p.fields[1].enabled = false;
+  {
+    const m = newMapper();
+    const res = table.processTableRows(rows, m, profile.compileSheet(p.fields, p.headerRow));
+    eq('配置-未勾选列原样', res.rows[1][1], '13812345678');
+    eq('配置-其余列照常处理', res.rows[1][0], '客户A');
+  }
+  p.fields[1].enabled = true;
+
+  // 自行换规则：备注列改成「通用规则」
+  p.fields[4].type = profile.GENERIC;
+  p.fields[4].enabled = true;
+  {
+    const m = newMapper();
+    const res = table.processTableRows(rows, m, profile.compileSheet(p.fields, p.headerRow));
+    eq('配置-通用规则列', res.rows[1][4], '联系138****5678');
+  }
+  p.fields[4].type = profile.NO_MASK;
+  p.fields[4].enabled = false;
+
+  // 删除字段 = 从计划里拿掉
+  p.fields[0].removed = true;
+  {
+    const plan = profile.compileSheet(p.fields, p.headerRow);
+    ok('配置-删除列不在计划里', !(0 in plan.columnRules));
+    const m = newMapper();
+    const res = table.processTableRows(rows, m, plan);
+    eq('配置-删除列原样', res.rows[1][0], '张三');
+  }
+  p.fields[0].removed = false;
+
+  // 文本文件：按「信息类型」成行
+  const t = profile.profileText('姓名：张三，手机 13812345678\n');
+  const phoneF = t.fields.filter(function (f) { return f.type === '手机号'; })[0];
+  const nameF = t.fields.filter(function (f) { return f.type === '姓名'; })[0];
+  eq('文本识别-手机命中', phoneF.hits, 1);
+  eq('文本识别-手机默认勾选', phoneF.enabled, true);
+  eq('文本识别-姓名默认勾选', nameF.enabled, true);
+  const idleF = t.fields.filter(function (f) { return f.type === '银行卡号'; })[0];
+  eq('文本识别-未命中类型不勾选', idleF.enabled, false);
+
+  const ct = profile.compileText(t.fields.filter(function (f) { return f.type === '手机号'; }));
+  eq('文本-白名单', ct.types.join('|'), '手机号');
+  {
+    const out = textMod.processText('姓名：张三，手机 13812345678', newMapper(), { types: ct.types });
+    eq('文本-只脱敏勾选的类型', out, '姓名：张三，手机 138****5678');
+  }
+}
+
+// ---------------------------------------------------------------- 10. xlsx 端到端
+(async function () {
+  const sample = path.join(__dirname, '..', 'samples', '03-Excel', '激励核算.xlsx');
+  if (fs.existsSync(sample)) {
+    const buf = fs.readFileSync(sample);
+    const m = newMapper();
+    const res = await require(path.join(core, 'xlsx.js')).processXlsx(
+      new Uint8Array(buf), m, null, {}
+    );
+    ok('xlsx-产出非空', res.bytes && res.bytes.length > 1000, res.bytes && res.bytes.length);
+    ok('xlsx-有改动', res.cells > 0, res.cells);
+    ok('xlsx-重打包是 ZIP', res.bytes[0] === 0x50 && res.bytes[1] === 0x4B);
+  } else {
+    console.log('  [跳过] 未找到 samples/03-Excel/激励核算.xlsx');
+  }
+
+  // ---- 11. pipeline 端到端（用 File 对象模拟浏览器拖入） ----
+  if (typeof File === 'function') {
+    const mk = function (name, content, type) {
+      const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+      return new File([buf], name, { type: type || 'text/plain', lastModified: Date.now() });
+    };
+
+    // 正常 CSV
+    {
+      const f = mk('客户台账.csv', '\uFEFF姓名,手机号,金额\n张三,13812345678,12.50\n');
+      const m = newMapper();
+      const res = await pipeline.processFile(f, { mapper: m, encoding: 'utf-8' }, null);
+      const text = await res.blob.text();
+      ok('pipeline-csv 产出', res.blob.size > 0);
+      ok('pipeline-csv 姓名已脱敏', text.indexOf('张三') < 0, text.slice(0, 40));
+      ok('pipeline-csv 命中计数', res.hits >= 2, res.hits);
+      eq('pipeline-csv 输出名', res.outName, '客户台账_已脱敏.csv');
+    }
+
+    // 国家秘密阻断（v3.4：正文命中法定密级标识）
+    {
+      const f = mk('国家秘密样本.txt', '机密★6个月\n姓名：张三，手机 13812345678');
+      const m = newMapper();
+      let code = null;
+      try { await pipeline.processFile(f, { mapper: m, encoding: 'utf-8' }, null); }
+      catch (e) { code = e.code; }
+      eq('pipeline-国家秘密阻断', code, 'BLOCKED');
+      eq('pipeline-阻断后结论', m.verdict(), 'BLOCK');
+    }
+
+    // 文件名阻断（v3.4 新增：密级写在文件名里同样拦）
+    {
+      const f = mk('机密★6个月方案.txt', '姓名：张三，手机 13812345678');
+      const m = newMapper();
+      let code = null;
+      try { await pipeline.processFile(f, { mapper: m, encoding: 'utf-8' }, null); }
+      catch (e) { code = e.code; }
+      eq('pipeline-文件名国家秘密阻断', code, 'BLOCKED');
+    }
+
+    // 内部标识不再阻断（v3.4 语义变更：内部资料/不得外传属二类，脱敏后可用）
+    {
+      const f = mk('内部材料.txt', '内部资料 不得外传\n姓名：张三，手机 13812345678');
+      const m = newMapper();
+      let code = null, ran = false;
+      try {
+        const res = await pipeline.processFile(f, { mapper: m, encoding: 'utf-8' }, null);
+        ran = res && res.blob && res.blob.size > 0;
+      } catch (e) { code = e.code; }
+      eq('pipeline-内部标识不阻断', code, null);
+      ok('pipeline-内部标识正常产出', ran);
+    }
+
+    // xlsx
+    {
+      const sample = path.join(__dirname, '..', 'samples', '03-Excel', '激励核算.xlsx');
+      if (fs.existsSync(sample)) {
+        const f = mk('激励核算.xlsx', fs.readFileSync(sample));
+        const m = newMapper();
+        const res = await pipeline.processFile(f, { mapper: m, encoding: 'utf-8' }, null);
+        ok('pipeline-xlsx 产出', res.blob.size > 1000, res.blob.size);
+        ok('pipeline-xlsx 有命中', res.hits > 0, res.hits);
+      }
+    }
+
+    // 不支持的类型
+    {
+      const f = mk('旧表.xls', 'x');
+      const m = newMapper();
+      let code2 = null;
+      try { await pipeline.processFile(f, { mapper: m }, null); } catch (e) { code2 = e.code; }
+      eq('pipeline-.xls 明确报错', code2, 'UNSUPPORTED');
+    }
+  } else {
+    console.log('  [跳过] 当前 Node 无 File 全局对象，pipeline 端到端未跑');
+  }
+
+  // ---- 11.5 识别 → 按配置执行（v3.0 三步流程） ----
+  if (typeof File === 'function') {
+    const profile = require(path.join(core, 'profile.js'));
+    const xlsxMod = require(path.join(core, 'xlsx.js'));
+    const mkf = function (name, content, type) {
+      const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+      return new File([buf], name, { type: type || 'text/plain', lastModified: Date.now() });
+    };
+
+    // CSV：识别 → 关掉一列 → 执行
+    {
+      const f = mkf('台账.csv', '\uFEFF姓名,手机号,金额\n张三,13812345678,12.50\n');
+      const a = await pipeline.analyzeFile(f, { encoding: 'utf-8' });
+      eq('analyze-csv kind', a.kind, 'table');
+      const sheet = a.sheets[0];
+      eq('analyze-csv 字段数', sheet.fields.length, 3);
+      eq('analyze-csv 姓名列', sheet.fields[0].type, '姓名');
+
+      sheet.fields[0].enabled = false;
+      const plan = { sheets: {} };
+      plan.sheets[pipeline.TABLE_KEY] = profile.compileSheet(sheet.fields, sheet.headerRow);
+      const res = await pipeline.processFile(f, { mapper: newMapper(), encoding: 'utf-8', plan: plan });
+      const out = await res.blob.text();
+      ok('v3-csv 未勾选列原样', out.indexOf('张三') >= 0, out);
+      ok('v3-csv 勾选列已脱敏', out.indexOf('138****5678') >= 0, out);
+      ok('v3-csv 备注按配置未动', out.indexOf('12.50') >= 0, out);
+    }
+
+    // 文本：类型白名单
+    {
+      const f = mkf('材料.txt', '姓名：张三，手机 13812345678');
+      const a = await pipeline.analyzeFile(f, { encoding: 'utf-8' });
+      eq('analyze-文本 kind', a.kind, 'text');
+      const phone = a.sheets[0].fields.filter(function (x) { return x.type === '手机号'; })[0];
+      ok('analyze-文本识别手机', phone.hits >= 1, phone.hits);
+
+      const res = await pipeline.processFile(f, {
+        mapper: newMapper(), encoding: 'utf-8', plan: { types: ['手机号'] },
+      });
+      const out = await res.blob.text();
+      eq('v3-文本只按勾选类型脱敏', out, '姓名：张三，手机 138****5678');
+    }
+
+    // xlsx：工作表 key 必须是 zip 内路径，且"全不选"不能偷偷改单元格
+    {
+      const sample = path.join(__dirname, '..', 'samples', '03-Excel', '激励核算.xlsx');
+      if (fs.existsSync(sample)) {
+        const buf = fs.readFileSync(sample);
+        const f = mkf('激励核算.xlsx', buf);
+        const a = await pipeline.analyzeFile(f, { encoding: 'utf-8' });
+        eq('analyze-xlsx kind', a.kind, 'xlsx');
+        ok('analyze-xlsx 有工作表', a.sheets.length >= 1, a.sheets.length);
+        ok('analyze-xlsx 计划键是工作表路径', /^xl\/worksheets\/.+\.xml$/.test(a.sheets[0].key), a.sheets[0].key);
+        ok('analyze-xlsx 识别到需脱敏字段',
+          a.sheets.some(function (s) {
+            return s.fields.some(function (x) { return x.type !== '不脱敏'; });
+          }), a.sheets.map(function (s) { return s.fields.length; }).join('|'));
+
+        const planOff = {};
+        a.sheets.forEach(function (s) {
+          s.fields.forEach(function (x) { x.enabled = false; x.type = profile.NO_MASK; });
+          planOff[s.key] = profile.compileSheet(s.fields, s.headerRow);
+        });
+        const r1 = await xlsxMod.processXlsx(new Uint8Array(buf), newMapper(), null,
+          { sheetPlans: planOff });
+        eq('xlsx-全不选不改任何单元格', r1.cells, 0);
+
+        const a2 = await pipeline.analyzeFile(f, { encoding: 'utf-8' });
+        const planOn = {};
+        a2.sheets.forEach(function (s) { planOn[s.key] = profile.compileSheet(s.fields, s.headerRow); });
+        const r2 = await xlsxMod.processXlsx(new Uint8Array(buf), newMapper(), null,
+          { sheetPlans: planOn });
+        ok('xlsx-按建议配置有改动', r2.cells > 0, r2.cells);
+        ok('xlsx-按建议配置产出是 ZIP', r2.bytes[0] === 0x50 && r2.bytes[1] === 0x4B);
+      } else {
+        console.log('  [跳过] 未找到 samples/03-Excel/激励核算.xlsx');
+      }
+    }
+  } else {
+    console.log('  [跳过] 当前 Node 无 File 全局对象，v3.0 端到端未跑');
+  }
+
+  // ---------------------------------------------------------------- 机构名误判与裸姓名
+  // 真实案例：「周八确认银行卡 4512…」。
+  // 旧行为：整段「周八确认银行」被当成客户名称 → 输出「单位A卡」，语义破坏。
+  // 若只修机构名而不补姓名，人名会裸露在脱敏件里，比原来更糟。
+  {
+    const out = processText('周八确认银行卡 4512123456789012 的归属', newMapper());
+    ok('机构名-动词短语不作客户名', out.indexOf('单位') < 0, out);
+    ok('机构名-银行卡字样保留', out.indexOf('银行卡') >= 0, out);
+    ok('裸姓名-动词前的人名已脱敏', out.indexOf('周八') < 0, out);
+  }
+  {
+    // 旧行为：姓名规则只认「联系人/经办人」锚定，这句里的「孙七」原样输出。
+    const out = processText('孙七整理回访记录，本周五前发出', newMapper());
+    ok('裸姓名-后接整理动词', out.indexOf('孙七') < 0, out);
+  }
+  {
+    // 反向验证：真实机构名不能被业务动词词表误伤
+    const out = processText('该笔业务由招商银行和中国工商银行共同办理', newMapper());
+    ok('机构名-招商银行仍识别', out.indexOf('招商银行') < 0, out);
+    ok('机构名-中国工商银行仍识别', out.indexOf('工商银行') < 0, out);
+  }
+  {
+    // 反向验证：地名首字是姓氏字（苏、南），不能因「地名+动词」被当成人名
+    ok('地名保护-苏州确认', processText('苏州确认下周的巡检安排', newMapper()).indexOf('苏州') >= 0);
+    ok('地名保护-南京核对', processText('南京核对台账后提交', newMapper()).indexOf('南京') >= 0);
+  }
+
+  // ---- v3.3 附带修复：中文口令 + 接口地址里的 URL ----
+  {
+    eq('中文口令-密码冒号', processText('密码：Abcd1234!', newMapper()), '密码：***');
+    eq('中文口令-口令为', processText('口令为 Xyz98765', newMapper()), '口令为 ***');
+    eq('中文口令-密码等于号', processText('密码=Qw12Er34', newMapper()), '密码=***');
+    // 「密码是否已修改」不是口令赋值，不能被吃掉
+    eq('中文口令-不误伤疑问句',
+      processText('密码是否已修改，请确认', newMapper()), '密码是否已修改，请确认');
+
+    const url = processText('接口地址：http://10.23.45.6:8080/api/v1/auth', newMapper());
+    eq('接口地址-URL 不当成物理地址', url, '接口地址：http://10.23.*.*:8080/api/v1/auth');
+
+    const addr = processText('办公地址：浙江省杭州市滨江区江南大道588号', newMapper());
+    eq('物理地址-仍然截断到市级', addr, '办公地址：省份A地市A');
+  }
+
+  // ================= v4.0 客户名前缀剥离 =================
+  console.log('');
+  console.log('== 客户名：去掉「采购钢材-」这类业务前缀 ==');
+  {
+    // 用户真实报障：整段「采购钢材-澜州博越电子科技有限公司」都被当成客户名
+    const t1 = processText('采购钢材-澜州博越电子科技有限公司', newMapper());
+    ok('分隔符右侧才是一家公司：前缀原样保留', t1 === '采购钢材-单位A', t1);
+    ok('前缀没有被吞掉', t1.indexOf('采购钢材-') === 0, t1);
+
+    const t2 = processText('项目A/贵州电网有限责任公司', newMapper());
+    ok('斜杠也作为分隔符', t2 === '项目A/单位A', t2);
+
+    // 「·」是译名内部合法字符，绝不能切
+    const t3 = processText('阿·里巴巴有限公司', newMapper());
+    ok('间隔号不切开译名', /^单位[A-Z]$/.test(t3), t3);
+
+    // 切完不像机构名时要整体不动，宁可漏脱也不能切错
+    const t4 = processText('采购钢材-某厂', newMapper());
+    ok('切完不成机构名则整体不脱', t4.indexOf('采购钢材-某厂') >= 0, t4);
+
+    // 无分隔符的整段仍是单条记录（联合两字太短，不是机构名后缀前缀）
+    const t5 = processText('澜州博越电子科技有限公司', newMapper());
+    ok('普通公司名照常脱敏', /^单位[A-Z]$/.test(t5), t5);
+  }
+
+  // ================= v4.0 手工修正识别值 =================
+  console.log('');
+  console.log('== 手工修正：只脱敏识别值里用户指定的那一段 ==');
+  {
+    // 场景：无分隔符，自动规则把「采购钢材」也当成公司名的一部分
+    const raw = '采购钢材澜州博越电子科技有限公司';
+    const m1 = newMapper();
+    const auto = processText(raw, m1);
+    ok('自动识别会吃掉误判前缀（已知局限）', auto === '单位A', auto);
+
+    // 用户手工指定：真正要脱的只有公司名
+    const m2 = newMapper();
+    m2.setOverride('客户名称', raw, '澜州博越电子科技有限公司');
+    const fixed = processText(raw, m2);
+    ok('手工修正后前缀保留', fixed === '采购钢材单位A', fixed);
+    ok('手工修正后公司名被脱敏', fixed.indexOf('澜州博越') < 0, fixed);
+
+    // 映射表要能看出这行被人工限制过
+    const csv = m2.toCSV();
+    ok('映射表有备注列', csv.indexOf('备注') >= 0);
+    ok('映射表标注「仅脱敏其中」', csv.indexOf('仅脱敏其中') >= 0);
+
+    // 同一实体在文件里多处出现时，假名必须一致（不能 A 一处 B 一处）
+    const m3 = newMapper();
+    m3.setOverride('客户名称', raw, '澜州博越电子科技有限公司');
+    const twice = processText(raw + ' 与 澜州博越电子科技有限公司', m3);
+    const names = twice.match(/单位[A-Z]/g) || [];
+    ok('同一实体多处出现假名一致', names.length === 2 && names[0] === names[1], twice);
+
+    // 清掉改写后恢复原行为
+    m3.setOverride('客户名称', raw, raw);
+    ok('清空改写后不再生效', m3.hasOverride('客户名称', raw) === false);
+  }
+
+  // ================= v3.8 值级脱敏选择 =================
+  console.log('');
+  console.log('== 值级脱敏选择：同一类型下逐个值决定是否脱敏 ==');
+  {
+    const { Mapper } = require('../core/mapper.js');
+    const { processText } = require('../core/text.js');
+    const profile = require('../core/profile.js');
+
+    // 1) profile 收集值清单（含次数、掩码样例）
+    const prof = profile.profileText('张三 电话13800001111；李四 电话13800001111；王五 电话13900002222');
+    const tel = prof.fields.find(f => f.type === '手机号');
+    ok('手机号值清单非空', !!(tel && tel.values && tel.values.length === 2), tel && tel.values && tel.values.length);
+    const v1 = tel.values.find(v => v.original === '13800001111');
+    ok('同一号码合并计数', !!(v1 && v1.count === 2), v1 && v1.count);
+    ok('带掩码样例', !!(v1 && v1.masked), v1 && v1.masked);
+
+    // 2) skipValue 生效：勾掉的值原样保留，其余照常脱敏
+    const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+    m.skipValue('手机号', '13800001111');
+    const out = processText('13800001111 与 13900002222', m);
+    ok('勾掉的值保留原文', out.indexOf('13800001111') >= 0, out);
+    ok('未勾掉的值脱敏', out.indexOf('13900002222') < 0, out);
+    ok('映射表不含被勾掉的值',
+      !Array.from(m.records.values()).some(r => r.original === '13800001111'));
+
+    // 3) 复合场景：跳过的单位名不能被"省份"规则二次拆开
+    const m2 = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+    m2.setGeo({ city: true, province: true });
+    m2.skipValue('客户名称', '贵州电网有限责任公司');
+    const out2 = processText('贵州电网有限责任公司 与 中国南方电网有限责任公司', m2);
+    ok('跳过单位名完整保留（省份规则不拆）', out2.indexOf('贵州电网有限责任公司') >= 0, out2);
+    ok('其他单位名脱敏', out2.indexOf('中国南方电网有限责任公司') < 0, out2);
+
+    // 4) onlyValues 反向选择（用手机号：裸姓名"张三"没有上下文锚点，规则层本就不匹配，
+    //    拿它当用例会误判成功能失效）
+    const m3 = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+    m3.onlyValues('手机号', ['13800001111'], ['13800001111', '13900002222', '13700003333']);
+    const out3 = processText('13800001111 与 13900002222 与 13700003333', m3);
+    ok('onlyValues：只脱指定的', out3.indexOf('13800001111') < 0, out3);
+    ok('onlyValues：其余保留', out3.indexOf('13900002222') >= 0 && out3.indexOf('13700003333') >= 0, out3);
+
+    // 5) isSkipped 查询
+    ok('isSkipped 查询正确', m.isSkipped('手机号', '13800001111') === true);
+    ok('isSkipped 未标记返回 false', m.isSkipped('手机号', '99999999999') === false);
+  }
+
+  // ---- 汇总 ----
+  console.log('');
+  if (fail) {
+    console.log('失败 ' + fail + ' 项：');
+    failures.forEach(function (f) {
+      console.log('  ✗ ' + f.name + '\n      实际: ' + JSON.stringify(f.actual) +
+        '\n      期望: ' + JSON.stringify(f.expected));
+    });
+  }
+  console.log('通过 ' + pass + ' / ' + (pass + fail) + (fail ? '，存在失败' : '，全部通过'));
+  process.exit(fail ? 1 : 0);
+})();

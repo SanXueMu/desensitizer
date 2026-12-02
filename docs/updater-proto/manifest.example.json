@@ -1,0 +1,12 @@
+{
+  "version": "3.5.0",
+  "date": "2026-11-27",
+  "notes": "修正 .wps / 非 97-2003 .doc / RTF / 网页格式文档识别（按真实内容判断）。",
+  "mandatoryBelow": "3.0.0",
+  "payload": {
+    "file": "desensitizer-payload.html",
+    "sha256": "08e01a64a57b4452646d7971bbe685cbbb0fcd083c0a3d3fd3aa579eb3d5cb4a",
+    "size": 320070
+  },
+  "minShell": "3.4.0"
+}

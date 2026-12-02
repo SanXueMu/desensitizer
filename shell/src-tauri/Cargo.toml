@@ -1,0 +1,31 @@
+[package]
+name = "desensitizer"
+version = "4.0.0"
+description = "脱敏工具 —— 本地文件脱敏（Windows / macOS）"
+authors = ["脱敏工具项目组"]
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"        # 体积优先（脱敏工具逻辑简单，性能不是瓶颈）
+lto = true
+codegen-units = 1
+panic = "abort"        # 减小体积
+strip = true           # 去符号表
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+# 公司内部 CA 证书：构建时加 --features company-ca
+# 需要 certs/company-ca.crt 存在
+company-ca = []

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<response>
+  <code>0</code>
+  <data>
+    <customer>
+      <name>王五</name>
+      <mobile>13700000003</mobile>
+      <idCard>440301199203045678</idCard>
+      <bankCard>6217000000000000018</bankCard>
+      <email>wang_wu+test@example.org</email>
+      <address>广东省深圳市南山区科技园8号</address>
+      <plate>粤B12345</plate>
+    </customer>
+    <clientIp>10.0.12.34</clientIp>
+    <accessKey>sk-xml-667788</accessKey>
+  </data>
+</response>

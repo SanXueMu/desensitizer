@@ -1,0 +1,20 @@
+# 工具链（本机装在工作区内，不进仓库）
+.tools/
+.keys/
+
+# 构建产物（CI 生成）
+dist/
+shell/src-tauri/target/
+shell/src-tauri/resources/payload.html
+
+# 依赖
+node_modules/
+
+# 系统
+.DS_Store
+*.bak
+*.tmp
+*.log
+
+# 测试私有数据
+samples/private/

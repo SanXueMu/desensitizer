@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- v3.4 安全边界：显式禁网。connect-src 'none' 使任何 fetch/XHR/WS 在策略层直接失败，
+     即使未来有人误加网络代码也无法发出请求；脚本/样式仅允许内联（build 产物形态）。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>脱敏工具 v4.0</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<noscript>
+  <div style="max-width:640px;margin:60px auto;padding:24px;border:1px solid #e5e8ef;border-radius:10px;background:#fff;font:14px/1.7 -apple-system,'Segoe UI','PingFang SC',sans-serif;color:#171a21;">
+    <strong>需要启用 JavaScript</strong><br>
+    本工具的脱敏计算全部在浏览器本地完成，未启用 JavaScript 时无法使用。请在浏览器设置中允许本页运行脚本后刷新。
+  </div>
+</noscript>
+
+<div class="page">
+
+  <header class="hd">
+    <div class="hd-left">
+      <div class="logo">脱</div>
+      <div>
+        <h1>脱敏工具 <span class="ver">v4.0</span></h1>
+        <p>文件只在本机处理，不联网、不上传</p>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============ 模式切换 ============ -->
+  <nav class="tabs" id="tabs" role="tablist">
+    <button type="button" class="tab active" data-pane="mask" role="tab" aria-selected="true">脱敏</button>
+    <button type="button" class="tab" data-pane="restore" role="tab" aria-selected="false">还原</button>
+    <span class="tabs-hint" id="tabsHint"></span>
+  </nav>
+
+  <div id="paneMask">
+
+  <!-- ============ 工作区子标签 ============ -->
+  <nav class="subtabs" id="subtabs" role="tablist">
+    <button type="button" class="subtab active" data-sub="files" role="tab" aria-selected="true">识别<span class="subcnt" id="subCntFiles" hidden></span></button>
+    <button type="button" class="subtab" data-sub="fields" role="tab" aria-selected="false">确认<span class="subcnt" id="subCntFields" hidden></span></button>
+    <button type="button" class="subtab" data-sub="result" role="tab" aria-selected="false">结果<span class="subcnt" id="subCntResult" hidden></span></button>
+    <button type="button" class="subtab" data-sub="rules" role="tab" aria-selected="false">规则</button>
+  </nav>
+
+  <div class="globalbar" id="globalbar" hidden>
+    <div class="globalbar-track"><i id="globalfill"></i></div>
+    <span id="globaltext">准备中…</span>
+  </div>
+
+  <!-- ============ 子标签 1：文件 ============ -->
+  <section class="subpane" id="subFiles">
+
+    <section class="drop" id="drop" tabindex="0" role="button" aria-label="选择或拖拽文件">
+      <div class="drop-ico" aria-hidden="true">＋</div>
+      <div class="drop-title">拖拽文件到这里，或 <span class="lnk">点击选择</span></div>
+      <div class="drop-sub">支持 txt / csv / xlsx / docx / doc / wps / rtf / pdf 等 30 多类文件，Word 系与 PDF 按真实内容识别</div>
+      <input type="file" id="picker" multiple hidden>
+      <input type="file" id="dirpicker" webkitdirectory hidden>
+      <div class="drop-actions">
+        <button type="button" class="mini" id="btnDir">选择文件夹</button>
+        <button type="button" class="mini" id="btnSample">载入示例</button>
+      </div>
+    </section>
+
+    <details class="quick" id="quickBox">
+      <summary>文本快速预览（粘贴一段内容，直接看脱敏效果）</summary>
+      <div class="quick-body">
+        <textarea id="quickIn" rows="5" placeholder="把要投喂给 AI 的文本粘在这里…" spellcheck="false"></textarea>
+        <div class="quick-bar">
+          <button class="btn primary" id="btnQuickPreview">预览脱敏结果</button>
+          <button class="btn ghost" id="btnQuickSample">填入示例</button>
+          <span class="quick-hint" id="quickHint"></span>
+        </div>
+        <pre class="quick-out" id="quickOut" hidden></pre>
+      </div>
+    </details>
+
+    <section class="opts">
+      <div class="opts-fields">
+        <label class="field">
+          <span>姓名脱敏</span>
+          <select id="nameMode">
+            <option value="fake">一致性假名（客户A/B）</option>
+            <option value="mask">掩码（张**）</option>
+            <option value="hash">哈希（SHA-256 前12位）</option>
+          </select>
+        </label>
+        <label class="field" id="saltField" hidden>
+          <span>盐值</span>
+          <input type="text" id="salt" placeholder="可选" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>省份/地市</span>
+          <select id="geoMode">
+            <option value="fake">一致性假名（省份A/地市A）</option>
+            <option value="region">大区化（华东地区）</option>
+            <option value="mask">首字保留（浙**）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>文本编码</span>
+          <select id="encoding">
+            <option value="utf-8">UTF-8</option>
+            <option value="gbk">GBK / GB18030</option>
+            <option value="big5">Big5</option>
+            <option value="utf-16le">UTF-16LE</option>
+          </select>
+        </label>
+        <label class="field check" id="sealToggleField" title="开启后，密钥/口令原文用口令加密后写入映射表，还原时凭同一口令解出">
+          <input type="checkbox" id="sealSecret">
+          <span>密钥可还原</span>
+        </label>
+        <label class="field" id="sealPassField" hidden>
+          <span>封存口令</span>
+          <input type="password" id="sealPass" placeholder="至少 8 位" autocomplete="new-password">
+        </label>
+      </div>
+      <p class="seal-warn" id="sealWarn" hidden>口令不写进任何文件；忘记口令 = 这批密码永久无法还原。</p>
+      <div class="opts-actions">
+        <button id="btnRun" class="btn primary" disabled>识别字段</button>
+        <button id="btnClear" class="btn ghost" disabled>清空</button>
+      </div>
+    </section>
+
+    <div class="banner warn" id="capWarn" hidden>
+      当前浏览器不支持 Compression Streams，xlsx / docx 文件将无法处理。建议使用 Chrome / Edge 103+ 或 Safari 16.4+。
+    </div>
+
+    <div class="notice" id="notice" hidden></div>
+
+    <section class="panel" id="panel" hidden>
+      <div class="panel-hd">
+        <h2>文件队列 <span class="cnt" id="count">0</span></h2>
+        <span class="panel-hint" id="queueHint"></span>
+      </div>
+      <ul class="list" id="list"></ul>
+    </section>
+
+  </section>
+
+  <!-- ============ 子标签 2：字段确认 ============ -->
+  <section class="subpane" id="subFields" hidden>
+
+    <div class="subpane-empty" id="fieldsEmpty">
+      <div class="empty-ico" aria-hidden="true">☰</div>
+      <p>还没有识别结果</p>
+      <small>加入文件后点「识别字段」</small>
+    </div>
+
+    <section class="panel" id="configPanel" hidden>
+      <div class="panel-hd">
+        <h2>字段确认 <span class="cnt" id="cfgCount">0</span></h2>
+        <span class="panel-hint" id="cfgHint"></span>
+      </div>
+      <div class="cfg-body" id="cfgBody"></div>
+      <div class="actions sticky-actions">
+        <button class="btn primary" id="btnApply" disabled>按以上配置开始脱敏</button>
+        <button class="btn ghost" id="btnResetCfg">恢复建议</button>
+        <button class="btn ghost" id="btnExportCfg">导出配置</button>
+      </div>
+    </section>
+
+  </section>
+
+  <!-- ============ 子标签 3：结果 ============ -->
+  <section class="subpane" id="subResult" hidden>
+
+    <div class="subpane-empty" id="resultEmpty">
+      <div class="empty-ico" aria-hidden="true">✓</div>
+      <p>还没有脱敏结果</p>
+      <small>点「开始脱敏」后在这里下载</small>
+    </div>
+
+    <section class="panel" id="summary" hidden>
+      <div class="panel-hd">
+        <h2>已脱敏文件</h2>
+        <span class="panel-hint" id="resultHint"></span>
+      </div>
+      <div class="verdict" id="verdict">
+        <div class="verdict-badge" id="verdictBadge">CLEAN</div>
+        <div class="verdict-body">
+          <strong id="verdictTitle">未发现红线信息</strong>
+          <p id="verdictDesc"></p>
+        </div>
+      </div>
+      <div class="stats" id="stats"></div>
+      <div class="types" id="chips"></div>
+
+      <div class="dl-bar">
+        <label class="dl-all"><input type="checkbox" id="dlAll" checked>全选</label>
+        <span class="dl-hint" id="dlHint"></span>
+        <button class="btn primary" id="btnDlSelected">下载所选</button>
+        <button class="btn ghost" id="btnZip">打包下载</button>
+      </div>
+      <ul class="list dl-list" id="dlList"></ul>
+
+      <div class="audit-box">
+        <div class="audit-hd">
+          <div>
+            <b>审计报告</b>
+            <span class="audit-sub">用于脱敏留痕与追溯；含"原文→脱敏值"对照，按敏感数据保管</span>
+          </div>
+          <div class="audit-btns">
+            <button class="btn ghost" id="btnMap" disabled>映射表 CSV</button>
+            <button class="btn ghost" id="btnAuditCsv" disabled>审计 CSV</button>
+            <button class="btn primary" id="btnAudit" disabled>审计报告 HTML</button>
+          </div>
+        </div>
+        <table class="cats">
+          <thead>
+            <tr><th style="width:52px">编号</th><th>红线类别</th><th style="width:86px">命中</th>
+                <th style="width:66px">风险</th><th>处置建议</th></tr>
+          </thead>
+          <tbody id="catsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+  </section>
+
+  <!-- ============ 子标签 4：规则说明 ============ -->
+  <section class="subpane" id="subRules" hidden>
+    <div class="rules-body">
+      <h2 class="rules-title">12 类安全红线</h2>
+      <div class="cats-grid" id="catGrid"></div>
+      <h2 class="rules-title">15 种信息类型识别规则</h2>
+      <table id="rulesTable">
+        <thead>
+          <tr><th>信息类型</th><th>红线</th><th>识别方式</th><th>脱敏方式</th><th>示例</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p class="rules-note">
+        识别顺序：国家秘密标识 → 密钥/口令 → 身份证 → 银行卡 → 手机 → IP → 护照 → 邮箱 → 车牌
+        → 姓名 → 地址 → 客户名称 → 省份/地市。先长后短、先精确后兜底，避免互相拆解。
+      </p>
+      <div class="actions">
+        <button class="btn ghost" id="btnRuleCsv">导出规则对应表</button>
+      </div>
+    </div>
+  </section>
+
+  </div><!-- /paneMask -->
+
+  <!-- ============ 还原 ============ -->
+  <div id="paneRestore" hidden>
+
+    <section class="panel">
+      <div class="panel-hd">
+        <h2>按映射表还原</h2>
+        <span class="panel-hint">把脱敏文件里的字段换回原文</span>
+      </div>
+
+      <div class="restore-note">
+        需要本工具导出的「脱敏对应关系表.csv」。密钥/口令只有在脱敏时勾选了「密钥可还原」并设了口令才能还原；
+        掩码字段在数据量大时会出现一个脱敏值对应多人的情况，届时工具不猜，保留原样。
+      </div>
+
+      <div class="rs-step">
+        <div class="rs-no">1</div>
+        <div class="rs-main">
+          <div class="rs-title">载入映射表</div>
+          <div class="drop drop-sm" id="mapDrop" tabindex="0" role="button">
+            <div class="drop-title">拖入 CSV，或 <span class="lnk">点击选择</span></div>
+            <input type="file" id="mapPicker" accept=".csv,text/csv" hidden>
+          </div>
+          <div class="map-info" id="mapInfo" hidden></div>
+          <div class="seal-unlock" id="sealUnlock" hidden>
+            <div class="seal-unlock-title">
+              这批映射表里有 <b id="sealCount">0</b> 条加密的密钥原文，需要口令才能还原
+            </div>
+            <div class="seal-unlock-row">
+              <input type="password" id="sealUnlockPass" placeholder="输入封存时设置的口令" autocomplete="current-password">
+              <button class="btn ghost" id="btnUnlock" type="button">解密</button>
+            </div>
+            <div class="seal-unlock-tip" id="unlockTip">口令只在当前页面内存中使用，不写入任何文件。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rs-step">
+        <div class="rs-no">2</div>
+        <div class="rs-main">
+          <div class="rs-title">选择待还原文件</div>
+          <div class="drop drop-sm" id="fileDrop" tabindex="0" role="button">
+            <div class="drop-title">拖入文件，或 <span class="lnk">点击选择</span></div>
+            <div class="drop-sub">Excel / Word 请先另存为 CSV 或 TXT 再还原</div>
+            <input type="file" id="filePicker" multiple hidden>
+          </div>
+        </div>
+      </div>
+
+      <div class="notice" id="restoreNotice" hidden></div>
+      <ul class="list" id="restoreList"></ul>
+
+      <div class="actions">
+        <button class="btn primary" id="btnRestore" disabled>开始还原</button>
+        <button class="btn ghost" id="btnRestoreClear">清空</button>
+      </div>
+    </section>
+
+    <section class="panel" id="restoreReport" hidden>
+      <div class="panel-hd">
+        <h2>还原报告</h2>
+        <span class="panel-hint" id="reportHint"></span>
+      </div>
+      <div class="stats" id="restoreStats"></div>
+      <div class="rs-list" id="restoreDetail"></div>
+      <div class="banner warn" id="restoreWarn" hidden></div>
+    </section>
+
+  </div><!-- /paneRestore -->
+
+  <footer class="ft">纯前端实现，零第三方依赖 · 关闭页面即释放全部内存数据</footer>
+
+</div>
+
+<script src="core/rules.js"></script>
+<script src="core/mapper.js"></script>
+<script src="core/text.js"></script>
+<script src="core/table.js"></script>
+<script src="core/zip.js"></script>
+<script src="core/xlsx.js"></script>
+<script src="core/docx.js"></script>
+<script src="core/doc.js"></script>
+<script src="core/sniff.js"></script>
+<script src="core/pdf.js"></script>
+<script src="core/pdf-redact.js"></script>
+<script src="core/pdf-mask.js"></script>
+<script src="core/pdf-cover.js"></script>
+<script src="core/profile.js"></script>
+<script src="core/pipeline.js"></script>
+<script src="core/restore.js"></script>
+<script src="core/secretbox.js"></script>
+<script src="assets/app.js"></script>
+<script src="assets/restore-ui.js"></script>
+</body>
+</html>

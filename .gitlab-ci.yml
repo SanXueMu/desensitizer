@@ -1,0 +1,158 @@
+# GitLab CI —— 脱敏工具 4.0 三平台构建与发布
+#
+# ============================ 设计要点 ============================
+#
+# 1. 载荷是单一真源
+#    所有平台共用同一份 HTML 载荷（dist/脱敏工具vX.Y.html）。
+#    build-web 产出 → 各原生平台下载 artifact → 嵌入壳里编译。
+#    这样三平台的界面/功能绝对一致，不会出现"mac 版有 bug、exe 版没有"。
+#
+# 2. 🚨 公钥必须在编译原生包之前同步（血的教训）
+#    signature.rs 里的 ECDSA 公钥是**编译期烧入**的常量。
+#    CI 用 MANIFEST_SIGNING_KEY 变量里的私钥签名；如果 signature.rs 还是
+#    开发者本地那把公钥，客户端验签必失败，且报错信息完全看不出原因
+#    （只会说"签名校验失败"）。所以顺序必须是：
+#        注入私钥 → keys.js sync 写公钥进 signature.rs → 编译壳
+#    本配置里 build-native 的 before_script 就做了这件事。
+#
+# 3. 私钥绝不进仓库
+#    .gitignore 已排除 .keys/，私钥只存 CI Variable（masked + protected）。
+#
+# 4. 三平台产物天然分离
+#    Linux runner：测试 + build HTML
+#    macOS runner：出 .app / .dmg
+#    Windows runner：出 .exe
+#    GitLab SaaS 有 macOS/Windows 共享 runner（付费），自建也可；
+#    没有对应 runner 时该 job 会跳过，本地构建即可（见 shell/build-windows.js）。
+#
+# ============================ 需要的 CI 变量 ============================
+#   Settings → CI/CD → Variables 里配置：
+#
+#   MANIFEST_SIGNING_KEY   【必需】ECDSA P-256 私钥 JWK（勾 Masked + Protected）
+#                          内容 = 本地 .keys/private.jwk 的完整 JSON
+#   GITLAB_TOKEN           【可选】发布 Release 用，Project Access Token（api 权限）
+#   GITLAB_PROJECT_ID      【可选】项目数字 ID，比路径可靠，见项目首页
+#   GITLAB_HOST            【可选】自建 GitLab 域名，默认 https://gitlab.com
+#
+# ============================ 触发方式 ============================
+#   打 tag 触发全流程：git tag v4.0.0 && git push origin v4.0.0
+#   日常提交只跑 test + build-web（不发布）
+
+stages:
+  - test
+  - build-web
+  - build-native
+  - sign
+  - release
+
+variables:
+  RUST_VERSION: "1.100.1"
+  # 关掉 cargo 的增量编译，CI 里没意义还占空间
+  CARGO_INCREMENTAL: "0"
+
+# ---------------------------------------------------------------- 1. 测试
+test:
+  stage: test
+  image: node:20
+  script:
+    - cd src
+    - node test/run.js
+    - node test/word.js
+    - node test/sniff.js
+    - node test/pdf.js
+    - node test/pdf-redact.js
+    - node test/pdf-cover.js
+    - node test/restore.js
+    - node test/ui-probe.js
+    - node test/update-chain.js
+    - node test/baseline.js
+  artifacts:
+    when: always
+    expire_in: 1 week
+
+# ---------------------------------------------------------------- 2. 构建 Web 载荷
+build-web:
+  stage: build-web
+  image: node:20
+  needs: [test]
+  script:
+    - node src/build.js --all
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 month
+
+# ---------------------------------------------------------------- 3.1 macOS 原生包
+build-macos:
+  stage: build-native
+  tags: [macos]
+  needs: [build-web]
+  before_script:
+    # 公钥必须先于编译烧进 signature.rs，否则客户端验签失败
+    - node src/tools/keys.js sync
+    - node shell/sync-payload.js
+  script:
+    - export CARGO_HOME="$CI_PROJECT_DIR/.cargo"
+    - export RUSTUP_HOME="$CI_PROJECT_DIR/.rustup"
+    - curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain $RUST_VERSION --profile minimal
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - rustup target list --installed
+    - cd shell/src-tauri
+    - cargo install tauri-cli --version "^2" --locked
+    - cargo tauri build --bundles app
+  artifacts:
+    paths:
+      - shell/src-tauri/target/release/bundle/macos/*.app
+    expire_in: 1 month
+  rules:
+    - if: $CI_COMMIT_TAG
+
+# ---------------------------------------------------------------- 3.2 Windows 原生包
+build-windows:
+  stage: build-native
+  tags: [windows]
+  needs: [build-web]
+  before_script:
+    # 公钥必须先于编译烧进 signature.rs
+    - node src/tools/keys.js sync
+    - node shell/sync-payload.js
+  script:
+    - $env:CARGO_HOME = "$CI_PROJECT_DIR\.cargo"
+    - $env:RUSTUP_HOME = "$CI_PROJECT_DIR\.rustup"
+    - Invoke-WebRequest https://win.rustup.rs -OutFile rustup-init.exe
+    - .\rustup-init.exe -y --default-toolchain $env:RUST_VERSION --profile minimal
+    - $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+    - cd shell/src-tauri
+    - cargo install tauri-cli --version "^2" --locked
+    - cargo tauri build
+  artifacts:
+    paths:
+      - shell/src-tauri/target/release/bundle/nsis/*.exe
+    expire_in: 1 month
+  rules:
+    - if: $CI_COMMIT_TAG
+
+# ---------------------------------------------------------------- 4. 签名 manifest
+sign:
+  stage: sign
+  image: node:20
+  needs: [build-web]
+  script:
+    - node src/tools/keys.js sync
+    - node src/tools/sign-manifest.js
+  artifacts:
+    paths:
+      - dist/releases/
+    expire_in: 1 month
+  rules:
+    - if: $CI_COMMIT_TAG
+
+# ---------------------------------------------------------------- 5. 发布
+release:
+  stage: release
+  image: node:20
+  needs: [sign]
+  script:
+    - node src/tools/publish-release.js
+  rules:
+    - if: $CI_COMMIT_TAG

@@ -1,0 +1,601 @@
+/**
+ * mapper.js —— 一致性假名映射器 + 审计汇总
+ *
+ * 职责三件：
+ *   1. 同一原文在整个批次内始终映射到同一脱敏值（跨文件一致）；
+ *   2. 逐条记账：类型、红线类别、风险等级、出现次数、出现在哪些文件；
+ *   3. 输出映射表 CSV 与 12 类红线审计报告 CSV，并给出总体结论。
+ *
+ * 密钥/口令、国家秘密标识按策略只记录类型与次数，不记录原文，避免映射表本身变成泄密源。
+ */
+(function (root, factory) {
+  const mod = factory(
+    typeof module === 'object' && module.exports ? require('./rules.js') : (root.DZ = root.DZ || {})
+  );
+  if (typeof module === 'object' && module.exports) module.exports = mod;
+  else Object.assign(root.DZ, mod);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (deps) {
+  'use strict';
+
+  const TYPE_RULE = deps.TYPE_RULE;
+  const TYPE_CAT = deps.TYPE_CAT;
+  const TYPE_LEVEL = deps.TYPE_LEVEL;
+  const CATEGORIES = deps.CATEGORIES;
+  const CATEGORY_MAP = deps.CATEGORY_MAP;
+  const LEVEL_ADVICE = deps.LEVEL_ADVICE;
+  const REGION_OF = deps.REGION_OF;
+  const ALIAS2PROV = deps.ALIAS2PROV;
+  const RE_PROV = deps.RE_PROV;
+  const RE_CITY = deps.RE_CITY;
+  const PROV_FIRST_CHARS = deps.PROV_FIRST_CHARS;
+  const RE_PROV_FIRST = (function () {
+    const chars = [];
+    PROV_FIRST_CHARS.forEach(function (c) { chars.push(c); });
+    return new RegExp('[' + chars.join('') + ']');
+  })();
+
+  const SEP = '\u0000';
+  const FILE_JOIN = ' | ';
+
+  /** 1 -> A, 26 -> Z, 27 -> AA */
+  function alphaSeq(n) {
+    let s = '';
+    while (n > 0) {
+      const r = (n - 1) % 26;
+      s = String.fromCharCode(65 + r) + s;
+      n = Math.floor((n - 1) / 26);
+    }
+    return s;
+  }
+
+  // ------------------------------------------------------------------
+  // 同步 SHA-256（hash 模式用，避开 WebCrypto 的异步 API）
+  // ------------------------------------------------------------------
+  const SHA_K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+
+  function sha256Hex(str) {
+    const bytes = new TextEncoder().encode(str);
+    const bitLen = bytes.length * 8;
+    const withPad = new Uint8Array(((((bytes.length + 9) >> 6) + 1) << 6));
+    withPad.set(bytes);
+    withPad[bytes.length] = 0x80;
+    const dv = new DataView(withPad.buffer);
+    dv.setUint32(withPad.length - 4, bitLen >>> 0, false);
+    dv.setUint32(withPad.length - 8, Math.floor(bitLen / 0x100000000), false);
+
+    const H = new Uint32Array([
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]);
+    const W = new Uint32Array(64);
+    for (let off = 0; off < withPad.length; off += 64) {
+      for (let i = 0; i < 16; i++) W[i] = dv.getUint32(off + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const a = W[i - 15];
+        const b = W[i - 2];
+        const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+        const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+        W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+      }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + SHA_K[i] + W[i]) >>> 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e;
+        e = (d + t1) >>> 0;
+        d = c; c = b; b = a;
+        a = (t1 + t2) >>> 0;
+      }
+      H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0;
+      H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+      H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0;
+      H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    return Array.from(H).map(function (x) { return x.toString(16).padStart(8, '0'); }).join('');
+  }
+
+  // ------------------------------------------------------------------
+  // Mapper
+  // ------------------------------------------------------------------
+
+  class Mapper {
+    /**
+     * @param {{nameMode?:'fake'|'mask'|'hash', geoMode?:'fake'|'region'|'mask', salt?:string}} [opts]
+     */
+    constructor(opts) {
+    // v3.8：值级脱敏选择。用户可以在确认页勾掉某个具体值（如"这家客户名称不用脱"），
+    // 这里记 "类型\u0000原文" 的集合，get() 命中时直接返回原文、不生成假名。
+    this.skipValues = new Set();
+    // v4.0：用户手工改写识别出的值。
+    // 识别不可能百分百准（如「采购钢材-澜州博越电子科技有限公司」整体被吃成客户名），
+    // 允许用户在确认页把「原文」改成他要脱敏的那一段。
+    // key(type\0original) -> 改写后的文本；get() 命中时按改写文本生成假名，
+    // 映射表里"原文"列仍记原始识别值，「脱敏后」列记改写值生成的假名，
+    // 并在 note 里标注"已手工改写"，审计才不会自相矛盾。
+    this.overrideValues = new Map();
+    // 反向索引 key(type\0replacement) -> original，见 setOverride 注释
+    this.overrideTargets = new Map();
+      opts = opts || {};
+      this.nameMode = opts.nameMode || 'fake';
+      this.geoMode = opts.geoMode || 'fake';
+      this.salt = opts.salt || '';
+
+      /** key(type\0original) -> record */
+      this.records = new Map();
+      /** 每种类型已分配的序号，用于 O(1) 生成下一个假名 */
+      this.seq = Object.create(null);
+      this.currentFile = '';
+      this.classifiedHit = false;
+      this.secretHits = 0;
+      /**
+       * 是否保留密钥/口令原文（默认否）。
+       * 开启后密钥不再合并成一条计数记录，而是按原文分组逐条记，
+       * 供 secretbox 加密写进映射表；不开启时行为与 v3.1 完全一致。
+       */
+      this.sealSecret = !!opts.sealSecret;
+      /** 省份/地市是否参与替换（v3.0 起可由字段配置关闭） */
+      this.geoCity = true;
+      this.geoProvince = true;
+    }
+
+    /** @param {{city?:boolean, province?:boolean}} o */
+    setGeo(o) {
+      if (!o) { this.geoCity = true; this.geoProvince = true; return this; }
+      if (o.city !== undefined) this.geoCity = !!o.city;
+      if (o.province !== undefined) this.geoProvince = !!o.province;
+      return this;
+    }
+
+    static key(type, original) { return type + SEP + original; }
+
+    /** 切换当前处理的文件（映射表与审计报告据此写"源文件路径"） */
+    setFile(label) { this.currentFile = label || ''; }
+
+    _touch(rec) {
+      rec.count += 1;
+      const f = this.currentFile;
+      if (f && rec.files.indexOf(f) < 0) rec.files.push(f);
+      return rec.masked;
+    }
+
+    /**
+     * 标记某类型下的某个具体值"不脱敏"（值级选择，v3.8）。
+     * 命中后 get() 原样返回，映射表也不记录。
+     */
+    skipValue(typeName, original) {
+      this.skipValues.add(Mapper.key(typeName, original));
+      return this;
+    }
+
+    /** 某具体值是否已被用户勾掉 */
+    isSkipped(typeName, original) {
+      return this.skipValues.has(Mapper.key(typeName, original));
+    }
+
+    /**
+     * 用户手工改写某个识别值（v4.0）。
+     * 场景：识别出「采购钢材-澜州博越电子科技有限公司」整段是客户名，
+     *   用户只想脱敏「澜州博越电子科技有限公司」。
+     * 语义：把识别值 original 的脱敏**结果**，改为作用于 replacement 这段文本上。
+     *   即：文件里出现的 replacement 会被替换成假名，而 original 剩下部分原样保留。
+     * @param {string} typeName 类型
+     * @param {string} original 识别出的原始值
+     * @param {string} replacement 用户指定的"真正要脱敏的那一段"
+     */
+    setOverride(typeName, original, replacement) {
+      const k = Mapper.key(typeName, original);
+      const v = String(replacement == null ? '' : replacement).trim();
+      if (!v || v === original) {
+        this.overrideValues.delete(k);
+        this.overrideTargets.delete(Mapper.key(typeName, v));
+      } else {
+        this.overrideValues.set(k, v);
+        // 反向索引：文本里出现 replacement 时，用 original 那条记录生成/复用假名，
+        // 保证同一实体在整份文件里假名一致，映射表也只有一条。
+        this.overrideTargets.set(Mapper.key(typeName, v), original);
+      }
+      return this;
+    }
+
+    /** 取某值的改写文本；没有改写返回 null */
+    getOverride(typeName, original) {
+      const v = this.overrideValues.get(Mapper.key(typeName, original));
+      return v == null ? null : v;
+    }
+
+    /** 某值是否被用户改写过 */
+    hasOverride(typeName, original) {
+      return this.overrideValues.has(Mapper.key(typeName, original));
+    }
+
+    /**
+     * 反向查：这段文本是否被用户指定为"某个识别值的真实脱敏目标"。
+     * 返回原始识别值，没有则返回 null。
+     */
+    overrideSourceOf(typeName, text) {
+      return this.overrideTargets.get(Mapper.key(typeName, text)) || null;
+    }
+
+    /** 批量：设成"只脱这些值"（其余全部跳过） */
+    onlyValues(typeName, originals, allOriginals) {
+      const keep = new Set(originals);
+      for (const v of allOriginals) {
+        if (!keep.has(v)) this.skipValue(typeName, v);
+      }
+      return this;
+    }
+
+    /** 取（或创建）某原文在某类型下的脱敏值 */
+    get(typeName, original) {
+      // v4.0：文本里的这一段如果是用户指定的"真实脱敏目标"，
+      // 改用它对应的识别值去查记录，保证假名与整份文件一致、映射表只有一条。
+      const srcOf = this.overrideTargets.get(Mapper.key(typeName, original));
+      if (srcOf != null) original = srcOf;
+
+      // 用户勾掉了这个具体值 → 原样保留
+      if (this.skipValues.has(Mapper.key(typeName, original))) return original;
+      const k = Mapper.key(typeName, original);
+      const rec = this.records.get(k);
+      if (rec) return this._touch(rec);
+
+      const masked = this.build(typeName, original);
+      this.records.set(k, {
+        type: typeName,
+        original: original,
+        masked: masked,
+        count: 1,
+        rule: TYPE_RULE[typeName] || '',
+        cat: TYPE_CAT[typeName] || 0,
+        level: TYPE_LEVEL[typeName] || '',
+        files: this.currentFile ? [this.currentFile] : [],
+        // 审计需要知道这行被人工改写/限定过，否则「原始值」列会让用户困惑
+        note: this.overrideValues.has(k) ? '仅脱敏其中：' + this.overrideValues.get(k) : '',
+      });
+      return masked;
+    }
+
+    /**
+     * 记录一条"已用外部方式脱敏"的命中（v3.7：PDF 原位改写）。
+     * 与 get() 的区别：掩码值由调用方给定（如 138****5678），不由本模块的假名逻辑生成，
+     * 保证映射表 / 审计报告里记录的，跟实际写进文件的内容完全一致。
+     * @param {string} typeName
+     * @param {string} original
+     * @param {string} masked
+     * @returns {string} 传入的 masked
+     */
+    recordMasked(typeName, original, masked) {
+      const k = Mapper.key(typeName, original);
+      const rec = this.records.get(k);
+      if (rec) { rec.count += 1; return rec.masked; }
+      this.records.set(k, {
+        type: typeName,
+        original: original,
+        masked: masked,
+        count: 1,
+        rule: TYPE_RULE[typeName] || '',
+        cat: TYPE_CAT[typeName] || 0,
+        level: TYPE_LEVEL[typeName] || '',
+        files: this.currentFile ? [this.currentFile] : [],
+      });
+      return masked;
+    }
+
+    /** 只记录类型与次数、不记录原文的敏感项（密钥/口令、国家秘密标识） */
+    record(typeName, displayOriginal) {
+      const k = Mapper.key(typeName, '');
+      const rec = this.records.get(k);
+      if (rec) return this._touch(rec);
+      this.records.set(k, {
+        type: typeName,
+        original: displayOriginal,
+        masked: '***',
+        count: 1,
+        rule: TYPE_RULE[typeName] || '',
+        cat: TYPE_CAT[typeName] || 0,
+        level: TYPE_LEVEL[typeName] || '',
+        files: this.currentFile ? [this.currentFile] : [],
+      });
+      return '***';
+    }
+
+    /**
+     * 密钥命中计数。
+     * 默认把所有密钥合并成一条「只记类型与次数」的记录；
+     * 开启 sealSecret 后改为按原文分组，original 暂存明文，
+     * 等前端调 secretbox.sealMapper 就地替换成密文。
+     * @param {number} n 命中次数（逐条调用时传 1）
+     * @param {string} [value] 命中的原文，仅在 sealSecret 下使用
+     */
+    bumpSecret(n, value) {
+      this.secretHits += n;
+
+      if (this.sealSecret && value) {
+        const kv = Mapper.key('密钥/口令', value);
+        let recv = this.records.get(kv);
+        if (!recv) {
+          this.records.set(kv, {
+            type: '密钥/口令',
+            original: value,
+            masked: '***',
+            count: 0,
+            rule: TYPE_RULE['密钥/口令'] || '',
+            cat: TYPE_CAT['密钥/口令'] || 0,
+            level: TYPE_LEVEL['密钥/口令'] || '',
+            files: [],
+            sealed: false,
+          });
+          recv = this.records.get(kv);
+        }
+        recv.count += n;
+        const ff = this.currentFile;
+        if (ff && recv.files.indexOf(ff) < 0) recv.files.push(ff);
+        return;
+      }
+
+      const k = Mapper.key('密钥/口令', '');
+      let rec = this.records.get(k);
+      if (!rec) {
+        this.records.set(k, {
+          type: '密钥/口令',
+          original: '***（按策略不记录原文）',
+          masked: '***',
+          count: 0,
+          rule: TYPE_RULE['密钥/口令'] || '',
+          cat: TYPE_CAT['密钥/口令'] || 0,
+          level: TYPE_LEVEL['密钥/口令'] || '',
+          files: [],
+        });
+        rec = this.records.get(k);
+      }
+      rec.count = this.secretHits;
+      const f = this.currentFile;
+      if (f && rec.files.indexOf(f) < 0) rec.files.push(f);
+    }
+
+    // ---- 各类型脱敏算法（逐条对齐 desensitize.py） --------------------
+    build(typeName, original) {
+      switch (typeName) {
+        case '身份证号':
+          return original.slice(0, 6) + '*'.repeat(Math.max(original.length - 10, 4)) + original.slice(-4);
+
+        case '护照号':
+          return original.charAt(0) + '*'.repeat(Math.max(original.length - 3, 1)) + original.slice(-2);
+
+        case '影像/生物识别':
+          return '[已移除：生物识别/影像]';
+
+        case '手机号':
+          return original.slice(0, 3) + '****' + original.slice(-4);
+
+        case '银行卡号':
+          return original.slice(0, 4) + ' **** **** ' + original.slice(-4);
+
+        case '电子邮箱': {
+          const at = original.indexOf('@');
+          const local = original.slice(0, at);
+          const domain = original.slice(at + 1);
+          if (local.length <= 1) return '***@' + domain;
+          return local.charAt(0) + '***' + local.slice(-1) + '@' + domain;
+        }
+
+        case '车牌号':
+          return original.slice(0, 2) + '*****';
+
+        case 'IP地址': {
+          const parts = original.split('.');
+          return parts.slice(0, 2).concat(['*', '*']).join('.');
+        }
+
+        case '姓名':
+          if (this.nameMode === 'hash') return sha256Hex(this.salt + original).slice(0, 12);
+          if (this.nameMode === 'mask') return original.charAt(0) + '*'.repeat(Math.max(original.length - 1, 1));
+          return '客户' + alphaSeq(this._next('姓名'));
+
+        case '地址':
+          return this.maskGeo(Mapper.keepCity(original));
+
+        case '客户名称':
+          return '单位' + alphaSeq(this._next('客户名称'));
+
+        case '省份':
+          if (this.geoMode === 'region') return REGION_OF.get(original) || '其他地区';
+          if (this.geoMode === 'mask') return original.charAt(0) + '*'.repeat(Math.max(original.length - 1, 1));
+          return '省份' + alphaSeq(this._next('省份'));
+
+        case '地市':
+          if (this.geoMode === 'mask') return original.charAt(0) + '*'.repeat(Math.max(original.length - 1, 1));
+          return '地市' + alphaSeq(this._next('地市'));
+
+        default:
+          return '***';
+      }
+    }
+
+    _next(typeName) {
+      this.seq[typeName] = (this.seq[typeName] || 0) + 1;
+      return this.seq[typeName];
+    }
+
+    /**
+     * 省份 / 地市统一替换入口。
+     * 先跑地市：否则"吉林市"会被当成吉林省的简称；先长后短。
+     */
+    maskGeo(text) {
+      const wantCity = this.geoCity && text.indexOf('市') >= 0;
+      const wantProv = this.geoProvince && this._mayHaveProvince(text);
+      if (!wantCity && !wantProv) return text;
+
+      let out = text;
+      if (wantCity) {
+        out = out.replace(RE_CITY, (m) => this.get('地市', m));
+      }
+      if (this.geoProvince && this._mayHaveProvince(out)) {
+        out = out.replace(RE_PROV, (m) => this.get('省份', ALIAS2PROV.get(m) || m));
+      }
+      return out;
+    }
+
+    /** 快速预筛：一个字都不以省份简称开头就整段跳过，省掉绝大多数正则开销 */
+    _mayHaveProvince(text) {
+      return RE_PROV_FIRST.test(text);
+    }
+
+    /** 地址截断到市级：省 + 市 保留，其余丢弃，接不上则留前两位 + *** */
+    static keepCity(addr) {
+      const prov = /^([\u4e00-\u9fa5]{2,10}?(?:省|自治区|特别行政区))/.exec(addr);
+      const rest = prov ? addr.slice(prov[0].length) : addr;
+      const city = /^([\u4e00-\u9fa5]{2,10}?(?:市|自治州|地区|盟))/.exec(rest);
+      if (city) return (prov ? prov[1] : '') + city[1];
+      if (prov) return prov[1];
+      return addr.slice(0, 2) + '***';
+    }
+
+    // ---- 统计 ---------------------------------------------------------
+    totalHits() {
+      let n = 0;
+      this.records.forEach(function (v) { n += v.count; });
+      return n;
+    }
+
+    statsByType() {
+      const out = new Map();
+      this.records.forEach(function (v) { out.set(v.type, (out.get(v.type) || 0) + v.count); });
+      return out;
+    }
+
+    /** 红线编号 -> {count, files:[]} */
+    categoryHits() {
+      const out = new Map();
+      this.records.forEach(function (v) {
+        if (!v.cat) return;
+        let e = out.get(v.cat);
+        if (!e) { e = { count: 0, files: [] }; out.set(v.cat, e); }
+        e.count += v.count;
+        v.files.forEach(function (f) { if (e.files.indexOf(f) < 0) e.files.push(f); });
+      });
+      return out;
+    }
+
+    /** 12 类逐类汇总（含 0 命中的） */
+    auditRows() {
+      const hits = this.categoryHits();
+      return CATEGORIES.map(function (c) {
+        const no = c[0];
+        const e = hits.get(no);
+        const cnt = e ? e.count : 0;
+        return {
+          no: no,
+          name: c[1],
+          count: cnt,
+          level: c[2],
+          basis: c[3],
+          advice: cnt === 0 ? '未命中' : (LEVEL_ADVICE[c[2]] || ''),
+          files: e ? e.files : [],
+        };
+      });
+    }
+
+    /** 总体结论：BLOCK > MASKED > SUGGEST > CLEAN */
+    verdict() {
+      let v = 'CLEAN';
+      const hits = this.categoryHits();
+      const self = this;
+      CATEGORIES.forEach(function (c) {
+        const e = hits.get(c[0]);
+        if (!e || !e.count) return;
+        if (c[2] === '禁止') v = 'BLOCK';
+        else if ((c[2] === '极高' || c[2] === '高') && v !== 'BLOCK') v = 'MASKED';
+        else if (c[2] === '中' && v === 'CLEAN') v = 'SUGGEST';
+      });
+      if (self.classifiedHit) v = 'BLOCK';
+      return v;
+    }
+
+    // ---- 导出 ---------------------------------------------------------
+    /** 映射表 CSV 文本（不含 BOM，调用方按需加） */
+    toCSV() {
+      const rows = [[
+        '序号', '红线类别', '信息类型', '风险等级', '原始值',
+        '脱敏值', '脱敏规则', '出现次数', '源文件路径', '备注',
+      ]];
+      let i = 1;
+      this.records.forEach(function (v) {
+        rows.push([
+          i++,
+          v.cat ? (v.cat + '.' + (CATEGORY_MAP.get(v.cat) || ['', ''])[1]) : '',
+          v.type,
+          v.level,
+          v.original,
+          v.masked,
+          v.rule,
+          v.count,
+          v.files.join(FILE_JOIN),
+          v.note || '',
+        ]);
+      });
+      return rows.map(toCSVLine).join('\r\n') + '\r\n';
+    }
+
+    /** 审计报告 CSV 文本：12 类逐行 + 表尾结论 */
+    toAuditCSV(meta) {
+      meta = meta || {};
+      const rows = [[
+        '红线类别', '类别名称', '命中处数', '风险等级', '依据', '处置建议', '涉及文件',
+      ]];
+      const self = this;
+      this.auditRows().forEach(function (r) {
+        rows.push([
+          r.no, r.name, r.count, r.level, r.basis, r.advice, r.files.join(FILE_JOIN),
+        ]);
+      });
+      rows.push([]);
+      rows.push(['总体结论', verdictLabel(self.verdict()), '', '', '', self.verdict(), '']);
+      rows.push(['命中总处数', String(self.totalHits()), '', '', '', '', '']);
+      rows.push(['映射条目数', String(self.records.size), '', '', '', '', '']);
+      if (meta.encoding) {
+        rows.push(['处理参数', '编码=' + meta.encoding +
+          '；姓名=' + (meta.nameMode || '') + '；归属地=' + (meta.geoMode || ''), '', '', '', '', '']);
+      }
+      if (meta.files != null) rows.push(['处理文件数', String(meta.files), '', '', '', '', '']);
+      if (meta.time) rows.push(['生成时间', meta.time, '', '', '', '', '']);
+      return rows.map(toCSVLine).join('\r\n') + '\r\n';
+    }
+  }
+
+  function verdictLabel(v) {
+    return {
+      BLOCK: '禁止使用AI处理【国家秘密】内容（含最高敏感类别）',
+      MASKED: '脱敏后方可上传',
+      SUGGEST: '建议脱敏后上传',
+      CLEAN: '未发现红线信息，可直接使用',
+    }[v] || v;
+  }
+
+  function toCSVLine(cells) {
+    return cells.map(function (c) {
+      const s = String(c == null ? '' : c);
+      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }).join(',');
+  }
+
+  return {
+    Mapper: Mapper,
+    alphaSeq: alphaSeq,
+    sha256Hex: sha256Hex,
+    toCSVLine: toCSVLine,
+    verdictLabel: verdictLabel,
+  };
+});

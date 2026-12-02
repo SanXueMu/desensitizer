@@ -1,0 +1,17 @@
+# 测试数据，全部为虚构
+customer:
+  name: 张三
+  mobile: 13812345678
+  id_card: 110101199001011234
+  bank_card: 6222021234567890123
+  email: zhangsan@example.com
+  address: 浙江省杭州市西湖区文三路100号
+  plate: 京A12345
+
+gateway:
+  ip: 192.168.1.100
+  api_key: sk-yml-445566
+
+owner:
+  contact: 孙七
+  phone: 15900001111

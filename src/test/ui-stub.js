@@ -1,0 +1,206 @@
+// UI 状态机探针（Node + 极简 DOM 桩）：验证 v3.6 子标签切换、计数、下载中心逻辑
+// 用法：node test/ui-probe.js   （在 dist/脱敏工具v3.4/ 下运行）
+'use strict';
+// 共享的 UI 测试桩：极简 DOM + 按浏览器 UMD 分支加载 core 到沙箱 DZ，再载 app.js。
+// test/ui-probe.js 与审计报告生成脚本共用。
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]);
+
+// ---------------------------------------------------------------- DOM 桩
+// v4.0 保存确认框：默认自动确认，测试里不需要手点。
+// 需要断言「取消」行为时把它设 false。
+let autoConfirmSave = true;
+
+function mkEl(tag, id) {
+  const e = {
+    tagName: tag.toUpperCase(), id, children: [], _cls: new Set(), dataset: {}, hidden: false,
+    disabled: false, textContent: '', value: '', checked: false, indeterminate: false,
+    title: '', style: {}, parentNode: null, _l: {}, scrollTop: 0, scrollLeft: 0,
+    classList: {
+      add: (...c) => c.forEach(x => e._cls.add(x)),
+      remove: (...c) => c.forEach(x => e._cls.delete(x)),
+      toggle: (c, on) => { if (on === undefined) on = !e._cls.has(c); on ? e._cls.add(c) : e._cls.delete(c); return on; },
+      contains: c => e._cls.has(c),
+    },
+    appendChild(c) {
+      e.children.push(c); c.parentNode = e;
+      // v4.0：保存确认框（#saveOverlay）挂到 body 时，桩里自动点「保存」，
+      // 模拟真实用户确认。否则 saveBlob 返回的 Promise 永远挂着，测试卡死。
+      if (e === body && c && c.id === 'saveOverlay' && autoConfirmSave) {
+        setImmediate(() => {
+          const ok = findAll(c, '.save-ok')[0];
+          if (ok) ok.click();
+        });
+      }
+      return c;
+    },
+    get selectedOptions() { return [{ textContent: '假名' }]; },
+    remove() { if (e.parentNode) e.parentNode.children = e.parentNode.children.filter(x => x !== e); },
+    replaceWith(n) { const p = e.parentNode; if (p) { const i = p.children.indexOf(e); p.children[i] = n; n.parentNode = p; } },
+    addEventListener(t, f) { e._l[t] = f; },
+    click() { e._l.click && e._l.click({ preventDefault() {}, stopPropagation() {}, target: e }); },
+    querySelector(sel) { return findAll(e, sel)[0] || null; },
+    querySelectorAll(sel) { return findAll(e, sel); },
+    closest(sel) { let n = e; while (n) { if (match(n, sel)) return n; n = n.parentNode; } return null; },
+    setAttribute() {}, getAttribute() { return null; }, focus() {}, scrollIntoView() {},
+  };
+  Object.defineProperty(e, 'className', {
+    get() { return [...e._cls].join(' '); },
+    set(v) { e._cls = new Set(String(v).split(/\s+/).filter(Boolean)); },
+  });
+  Object.defineProperty(e, 'firstChild', { get() { return e.children[0] || null; } });
+  Object.defineProperty(e, 'innerHTML', { get() { return ''; }, set(v) { if (v === '') e.children = []; } });
+  Object.defineProperty(e, 'textContent', {
+    get() { return e._text != null ? e._text : ''; },
+    set(v) { e._text = String(v); e.children = []; },
+  });
+  return e;
+}
+function match(e, sel) {
+  sel = sel.trim();
+  // 支持 .cls[data-x="v"] 形式：先拆出属性条件
+  const attr = /\[([\w-]+)(?:="([^"]*)")?\]/.exec(sel);
+  if (attr) {
+    const key = attr[1];
+    const want = attr[2];
+    const base = sel.slice(0, attr.index);
+    const actual = key === 'data-id' ? e.dataset.id : (key.startsWith('data-') ? e.dataset[key.slice(5)] : e[key]);
+    if (actual === undefined) return false;
+    if (want !== undefined && String(actual) !== want) return false;
+    if (!base) return true;
+    return match(e, base);
+  }
+  if (sel.startsWith('#')) return e.id === sel.slice(1);
+  if (sel.startsWith('.')) return e._cls.has(sel.slice(1));
+  const m = /^([\w-]+)?(?:\.([\w-]+))?$/.exec(sel);
+  if (m) return (!m[1] || e.tagName === m[1].toUpperCase()) && (!m[2] || e._cls.has(m[2]));
+  const m2 = /^(\w+)\.(\w+)$/.exec(sel);
+  if (m2) return e.tagName === m2[1].toUpperCase() && e._cls.has(m2[2]);
+  return false;
+}
+function findAll(root, sel) {
+  const out = [];
+  (function walk(n) { for (const c of n.children) { if (match(c, sel)) out.push(c); walk(c); } })(root);
+  return out;
+}
+
+const byId = {};
+const body = mkEl('body', '');
+for (const id of ids) {
+  const tag = (new RegExp('<(\\w+)[^>]*\\sid="' + id + '"')).exec(html)?.[1] || 'div';
+  const e = mkEl(tag, id);
+  byId[id] = e;
+  body.appendChild(e);
+}
+const subtabs = byId.subtabs;
+for (const k of ['files', 'fields', 'result', 'rules']) {
+  const b = mkEl('button', ''); b.className = 'subtab'; b.dataset.sub = k; subtabs.appendChild(b);
+}
+const rulesBody = mkEl('tbody', ''); byId.rulesBody = rulesBody;
+
+// ---------------------------------------------------------------- 全局
+class FFile {
+  constructor(parts, name, opts) {
+    this.name = name; this.type = (opts && opts.type) || '';
+    this._p = typeof parts[0] === 'string' ? new TextEncoder().encode(parts[0]) : parts[0];
+    this.size = this._p.byteLength; this.lastModified = 1;
+  }
+  slice() { return this; }
+  arrayBuffer() { return Promise.resolve(this._p.buffer.slice(this._p.byteOffset, this._p.byteOffset + this._p.byteLength)); }
+}
+class FBlob {
+  constructor(parts, opts) {
+    this._parts = parts.map(x => typeof x === 'string' ? new TextEncoder().encode(x) : x);
+    this.type = (opts && opts.type) || '';
+    this.size = this._parts.reduce((a, x) => a + x.byteLength, 0);
+  }
+  arrayBuffer() {
+    const out = new Uint8Array(this.size); let o = 0;
+    for (const p of this._parts) { out.set(p, o); o += p.byteLength; }
+    return Promise.resolve(out.buffer);
+  }
+  text() { return this.arrayBuffer().then(ab => new TextDecoder().decode(ab)); }
+  stream() {
+    const parts = this._parts; let i = 0;
+    return new ReadableStream({ pull(c) { if (i < parts.length) { const p = parts[i++]; c.enqueue(p.slice()); } else c.close(); } });
+  }
+}
+const downloads = [];
+global.window = { crypto: globalThis.crypto, scrollTo() {}, addEventListener() {} };
+global.document = {
+  getElementById: id => byId[id] || null,
+  createElement: t => mkEl(t, ''),
+  querySelector: s => (/#rulesTable tbody/.test(s) ? rulesBody : null),
+  querySelectorAll: () => [], body,
+  // v4.0 保存确认框用 document 级 keydown 监听（Esc 取消 / Enter 确认），
+  // 桩里必须提供，否则 saveBlob 抛 TypeError 让整条下载链路中断。
+  addEventListener() {}, removeEventListener() {},
+};
+global.location = { hash: '' };
+global.URL = { createObjectURL: () => 'blob:x', revokeObjectURL() {} };
+// 拦截下载：a.click 触发时记录文件名
+const anchorClick = function () { downloads.push(this.download); };
+global.document.createElement = t => {
+  const e = mkEl(t, '');
+  if (t === 'a') e.click = anchorClick;
+  return e;
+};
+global.setTimeout = setTimeout; global.clearTimeout = clearTimeout;
+global.alert = () => {};
+global.File = FFile; global.Blob = FBlob;
+global.TextEncoder = TextEncoder; global.TextDecoder = TextDecoder;
+
+// 按浏览器分支加载 core：各模块把自己的导出挂到同一个 root.DZ（沙箱 globalThis.DZ）上，
+// 与 index.html 的 <script> 顺序一致；这样 window.DZ 与真实页面完全相同
+const CTX = {
+  window: global.window, document: global.document, location: global.location, console,
+  setTimeout, clearTimeout, setInterval, clearInterval, File: FFile, Blob: FBlob,
+  TextEncoder, TextDecoder, URL: global.URL, alert: global.alert,
+  Object, Array, Set, Map, Promise, Math, Date, JSON, String, Number, Error, RegExp, Uint8Array,
+  ArrayBuffer, DataView, crypto: globalThis.crypto, CompressionStream: globalThis.CompressionStream,
+  DecompressionStream: globalThis.DecompressionStream,
+  Response: globalThis.Response, ReadableStream: globalThis.ReadableStream,
+};
+// UMD 用 typeof module 判断分支；这里不提供 module，走浏览器分支，root 用 globalThis（沙箱里的 globalThis）
+vm.createContext(CTX);
+// 沙箱里的 globalThis 就是沙箱全局对象；app.js 用 window.DZ，core 用 root.DZ（root=globalThis），二者必须同一对象
+vm.runInContext('var DZ = window.DZ;', CTX);
+for (const f of ['rules', 'mapper', 'text', 'table', 'zip', 'xlsx', 'docx', 'doc', 'sniff', 'pdf', 'pdf-redact', 'pdf-mask', 'pdf-cover', 'profile', 'pipeline', 'restore', 'secretbox']) {
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'core', f + '.js'), 'utf8'), CTX, { filename: 'core/' + f + '.js' });
+}
+vm.runInContext('window.DZ = DZ;', CTX);
+const code = fs.readFileSync(path.join(ROOT, 'assets/app.js'), 'utf8');
+vm.runInContext(code, CTX, { filename: 'assets/app.js' });
+
+// 事件委托：子标签的 click 监听在父元素 subtabs 上，桩不支持冒泡，直接调父监听器
+function clickSub(name) { const b = subtabs.children.find(x => x.dataset.sub === name); subtabs._l.click({ target: b }); }
+
+
+
+// 下载拦截：saveBlob → URL.createObjectURL → a.click。这里把 blob 存表，a.click 时按 href 取回。
+const blobStore = new Map(); let blobSeq = 0;
+global.URL.createObjectURL = (b) => { const k = 'blob:' + (++blobSeq); blobStore.set(k, b); return k; };
+/** 设置 a.click 时的回调：fn(filename, blob) */
+let downloadHook = null;
+function onDownload(fn) { downloadHook = fn; }
+// 只包一次 createElement；钩子可随时替换
+(function wrapCreateElement() {
+  const dc = CTX.document.createElement;
+  CTX.document.createElement = (t) => {
+    const e = dc(t);
+    if (t === 'a') {
+      let href = '';
+      Object.defineProperty(e, 'href', { set(v) { href = v; }, get() { return href; } });
+      e.click = function () { if (downloadHook) downloadHook(this.download, blobStore.get(href)); };
+    }
+    return e;
+  };
+})();
+// 默认钩子：只记录文件名（ui-probe 用）；需要落盘时再 onDownload 覆盖
+onDownload(function (name) { downloads.push(name); });
+module.exports = { CTX, byId, subtabs, downloads, FFile, FBlob, clickSub, ROOT, vm, onDownload };

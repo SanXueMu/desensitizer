@@ -1,0 +1,6 @@
+{
+  "version": "4.0.0",
+  "date": "2026-12-01",
+  "notes": "PDF 遮盖式脱敏 + 值级脱敏选择；客户名去业务前缀；识别值可手工修正；下载确认框；还原支持 Word/Excel/RTF/HTML。三平台原生安装包（Windows exe / macOS app / 鸿蒙 zip）",
+  "minShell": "4.0.0"
+}
