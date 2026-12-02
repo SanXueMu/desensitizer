@@ -123,6 +123,9 @@
     // 与 skipValues 的区别：skipValues 作用于整个值（所有出现都保留），
     // skipHits 只作用于某一次出现，用于「同一手机号只脱其中两处」这类需求。
     this.skipHits = new Set();
+    // v4.0：按位置改写——同一原文在不同位置可以脱成不同结果。
+    // key = type\0original\0序号，value = { replacement, masked }
+    this.hitOverrides = new Map();
     // v4.0：记录当前 processText 正在处理的位置（由 pipeline 每段设置），
     // get() 命中时写进 hit。null 表示不记录位置（纯文本拼接等无坐标场景）。
     this.currentLoc = null;
@@ -245,6 +248,45 @@
       return this;
     }
 
+    /**
+     * v4.0：按位置改写——同一识别值，第 n 次出现单独脱成别的东西。
+     *
+     * 场景：D4 和 D7 是同一家公司名，但用户希望它们脱成不同的结果
+     * （或者只脱其中某一段）。整值 override 做不到，必须精确到"第几次出现"。
+     *
+     * @param {string} typeName
+     * @param {string} original 识别出的原始值
+     * @param {number} idx 第几次出现（0 基，与 rec.hits 下标一致）
+     * @param {string} replacement 这一处真正要替换的文本（可为 original 的子串）
+     * @param {string} masked 这一处的假名
+     */
+    setHitOverride(typeName, original, idx, replacement, masked) {
+      const k = Mapper.key(typeName, original) + '\u0000' + idx;
+      const rep = String(replacement == null ? '' : replacement);
+      const mk = String(masked == null ? '' : masked);
+      if (!rep && !mk) { this.hitOverrides.delete(k); return this; }
+      this.hitOverrides.set(k, { replacement: rep || original, masked: mk });
+      return this;
+    }
+
+    /** 取消某位置的改写 */
+    clearHitOverride(typeName, original, idx) {
+      this.hitOverrides.delete(Mapper.key(typeName, original) + '\u0000' + idx);
+      return this;
+    }
+
+    /**
+     * 记录「还没有建立 rec 时」某个原文已经出现过几次。
+     * 只在第一处命中（rec 尚未创建）时用到，保证序号不断档。
+     */
+    _pendingHitSeq(typeName, original) {
+      if (!this._pendingSeen) this._pendingSeen = new Map();
+      const k = Mapper.key(typeName, original);
+      const n = this._pendingSeen.get(k) || 0;
+      this._pendingSeen.set(k, n + 1);
+      return n;
+    }
+
     /** 某值第 n 次出现是否被逐处跳过 */
     isHitSkipped(typeName, original, idx) {
       return this.skipHits.has(Mapper.key(typeName, original) + '\u0000' + idx);
@@ -318,13 +360,31 @@
       const k = Mapper.key(typeName, original);
       const rec = this.records.get(k);
 
-      // v4.0：逐处跳过——按「第几次出现」决定这一处保不保留。
+      // v4.0：逐处跳过 / 逐处改写——按「第几次出现」定位。
       // 注意必须用 rec.hits.length 取当前序号，且**无论保留与否都要记一条 hit**，
-      // 否则跳过的那处不占号，后续序号会错位（UI 上点第 3 处却脱了第 4 处）。
-      const hitIdx = rec ? (rec.hits ? rec.hits.length : 0) : 0;
+      // 否则那一处不占号，后续序号会错位（UI 上点第 3 处却脱了第 4 处）。
+      //
+      // hitSeq 兜底：rec 是「首次命中才创建」的，第一处命中时 rec 不存在，
+      // 若此时直接用 0 作为序号，后面每一处创建后也都从 0 开始算——
+      // 结果所有位置都落到 0，三处会被改成同一个值。
+      const hitIdx = rec ? (rec.hits ? rec.hits.length : 0) : this._pendingHitSeq(typeName, original);
       if (this.skipHits.has(k + '\u0000' + hitIdx)) {
         if (rec) this._hit(rec, this.currentLoc);
         return original;
+      }
+
+      // v4.0：这一处被单独改写过 → 只替换用户指定的那一段，用这一处自己的假名。
+      // 判断顺序在 skipHit 之后：保留原文的优先级最高。
+      const ho = this.hitOverrides.get(k + '\u0000' + hitIdx);
+      if (ho) {
+        // 改写这一处同样算作"命中一次"，必须走 _hit + 计数，否则审计里少算。
+        if (rec) this._hit(rec, this.currentLoc);
+        if (rec) this._touch(rec);
+        const at = original.indexOf(ho.replacement);
+        if (at >= 0) {
+          return original.slice(0, at) + ho.masked + original.slice(at + ho.replacement.length);
+        }
+        return ho.masked;
       }
 
       if (rec) {
@@ -352,6 +412,18 @@
         note: this.overrideValues.has(k) ? '仅脱敏其中：' + this.overrideValues.get(k) + '（原识别值：' + original + '）' : '',
       };
       this.records.set(k, newRec);
+      // 补上"rec 建立之前已经出现过"的次数，否则序号会从头开始，
+      // 导致后面的位置全部错位到第 0 处（三处被改成同一个值）。
+      // _pendingSeen 记的是"本处在 rec 建立前已经出现过几次（含本次）"，
+      // 所以这里补 pre 条（其中最后一条就是本次），**不要再额外 _hit 一次**。
+      // _pendingSeen 记的是"本处在 rec 建立前已经出现过几次（含本次）"，
+      // 其中本次由下面的 _hit + _touch 负责，这里只补 pre-1 条历史占位。
+      const pre = this._pendingSeen ? (this._pendingSeen.get(k) || 0) : 0;
+      const extra = Math.max(pre - 1, 0);
+      for (let i = 0; i < extra; i++) {
+        newRec.hits.push({ label: '', file: this.currentFile || '', off: false });
+      }
+      newRec.count += extra;
       this._hit(newRec, this.currentLoc);
       return this._touch(newRec);
     }

@@ -1431,10 +1431,53 @@
               });
               const lt = document.createElement('span');
               lt.className = 'loclab';
-              lt.textContent = h.label || ('第 ' + (hi + 1) + ' 处');
               if (h.file) lt.title = h.file;
               lr.appendChild(lcb);
               lr.appendChild(lt);
+
+              // v4.0：**每个位置单独改**——同一公司名在不同格子里可以脱成不同结果，
+              // 或者只脱其中一段。整值的「改」做不到这种粒度。
+              const hv = (v.hitOverrides && v.hitOverrides[hi]) || null;
+              // 注意顺序：先 textContent 再 appendChild，反过来会被 textContent 清掉
+              lt.textContent = (h.label || ('第 ' + (hi + 1) + ' 处'));
+              if (hv) {
+                const tag = document.createElement('span');
+                tag.className = 'lochit-edit';
+                tag.textContent = ' → ' + (hv.masked || '');
+                lt.appendChild(tag);
+              }
+              const hed = document.createElement('button');
+              hed.type = 'button';
+              hed.className = 'locedit' + (hv ? ' is-set' : '');
+              hed.textContent = hv ? '已改' : '改';
+              hed.title = hv
+                ? '这一处当前脱成「' + (hv.masked || '') + '」（点此重改）'
+                : '只改这一处：单独指定这里要脱成什么';
+              hed.addEventListener('click', function (ev) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                askText({
+                  title: '单独修改这一处',
+                  label: (h.label || ('第 ' + (hi + 1) + ' 处')) + ' · 识别值：' + v.original,
+                  value: hv && hv.masked ? hv.masked : v.original,
+                  hint: '这一处将显示为上面填的内容。留空或填回识别值 = 恢复为原样（跟随该值的统一设置）。',
+                  okText: '确定',
+                  resetText: '恢复为原值',
+                  resetActive: !!hv
+                }).then(function (next) {
+                  if (next === null) return;
+                  const val = String(next).trim();
+                  if (!v.hitOverrides) v.hitOverrides = {};
+                  if (!val || val === v.original) delete v.hitOverrides[hi];
+                  else {
+                    // replacement = 这一格里真正被替换的文本 = 该值的识别值（整段）
+                    // 用户填的是"脱成什么"，所以用整段替换、指定假名
+                    v.hitOverrides[hi] = { replacement: v.original, masked: val };
+                  }
+                  refreshFileBlock(it);
+                });
+              });
+              lr.appendChild(hed);
               locRow.appendChild(lr);
             });
             ul.appendChild(locRow);
@@ -1839,7 +1882,7 @@
     // v3.8 值级选择：把用户在确认页勾掉的具体值注入 mapper，
     // get() 遇到它们会原样返回，配合 text.js 的占位保护，保证"勾掉就是真不脱"。
     // v4.0：同时注入手工改写（v.override）——用户指定只脱敏其中某一段。
-    let nSkip = 0, nEdit = 0, nHitSkip = 0;
+    let nSkip = 0, nEdit = 0, nHitSkip = 0, nHitEdit = 0;
     targets.forEach(function (it) {
       sheetsOf(it).forEach(function (sh) {
         sh.fields.forEach(function (f) {
@@ -1853,6 +1896,15 @@
                 nHitSkip += 1;
               });
             }
+            // v4.0：按位置改写——每个位置各脱各的
+            if (v.hitOverrides) {
+              Object.keys(v.hitOverrides).forEach(function (hi) {
+                const hv = v.hitOverrides[hi];
+                if (!hv) return;
+                mapper.setHitOverride(f.type, v.original, Number(hi), hv.replacement, hv.masked);
+                nHitEdit += 1;
+              });
+            }
             if (v.override) {
               mapper.setOverride(f.type, v.original, v.override);
               nEdit += 1;
@@ -1864,6 +1916,7 @@
     if (nSkip) console.log('[脱敏] 按用户选择跳过 ' + nSkip + ' 个具体值');
     if (nEdit) console.log('[脱敏] 按用户改写 ' + nEdit + ' 个具体值');
     if (nHitSkip) console.log('[脱敏] 按位置保留 ' + nHitSkip + ' 处');
+    if (nHitEdit) console.log('[脱敏] 按位置改写 ' + nHitEdit + ' 处');
     state.mapper = mapper;
 
     const t0 = Date.now();

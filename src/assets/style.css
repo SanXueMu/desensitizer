@@ -1188,3 +1188,35 @@ tr.valrow > td { padding: 0 !important; background: #fbfcfd; border-top: 0; }
 .locitem input { margin: 0; flex: 0 0 auto; }
 .locitem.is-off .loclab { text-decoration: line-through; color: var(--text-3); opacity: .7; }
 .loclab { word-break: break-all; }
+/* v4.0：每个位置单独改 */
+.lochit-edit {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #eef3ff;
+  color: var(--accent, #202450);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.locedit {
+  appearance: none;
+  flex: 0 0 auto;
+  margin-left: auto;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 1px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-2, #e2e8f0);
+  background: #fff;
+  color: var(--text-2, #4b5563);
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.locedit:hover { border-color: var(--accent, #202450); color: var(--accent, #202450); }
+.locedit.is-set {
+  border-color: var(--accent, #202450);
+  background: var(--accent, #202450);
+  color: #fff;
+}

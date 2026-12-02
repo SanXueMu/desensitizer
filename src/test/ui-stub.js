@@ -83,7 +83,14 @@ function mkEl(tag, id) {
   Object.defineProperty(e, 'firstChild', { get() { return e.children[0] || null; } });
   Object.defineProperty(e, 'innerHTML', { get() { return ''; }, set(v) { if (v === '') e.children = []; } });
   Object.defineProperty(e, 'textContent', {
-    get() { return e._text != null ? e._text : ''; },
+    // 真实 DOM 的 textContent 是"自身文本 + 所有子孙文本"，
+    // 桩必须一致，否则「父元素里追加了子元素」在测试里看不出来。
+    get() {
+      // 有子元素时= 自身文本 + 各子元素文本（真实 DOM 语义；
+      // 且 appendChild 不会清掉先前设置的 _text）
+      const kids = e.children.map(function (c) { return c.textContent; }).join('');
+      return (e._text != null ? e._text : '') + kids;
+    },
     set(v) { e._text = String(v); e.children = []; },
   });
   return e;

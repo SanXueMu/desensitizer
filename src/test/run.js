@@ -940,6 +940,65 @@ function newMapper(opts) { return new Mapper(opts || {}); }
     ok('不变量测试未异常', false, e && e.message);
   });
 
+  // ================= v4.0 按位置单独改写 =================
+  // 用户要求：具体值里**每个位置的值能够单独改**——
+  // 同一公司名出现在 D4 和 D7，两处可以脱成不同结果。
+  console.log('');
+  console.log('== 按位置单独改写：同一值的不同位置脱成不同结果 ==');
+  (function () {
+    const T = { processText: processText };
+    const ORG = '东溪嘉顺汽车零部件有限公司';
+    const doc = [ORG, ORG, ORG].join('\n');
+
+    // ① 只改第 1 处和第 3 处，第 2 处走默认假名
+    {
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.setHitOverride('客户名称', ORG, 0, ORG, '客户甲');
+      m.setHitOverride('客户名称', ORG, 2, ORG, '客户乙');
+      const out = T.processText(doc, m).split('\n');
+      eq('第1处单独改', out[0], '客户甲');
+      ok('第2处走默认假名', /^单位[A-Z]$/.test(out[1]), out[1]);
+      eq('第3处单独改', out[2], '客户乙');
+    }
+
+    // ② 三处各改各的（序号不能错位到同一个）
+    {
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.setHitOverride('客户名称', ORG, 0, ORG, '甲');
+      m.setHitOverride('客户名称', ORG, 1, ORG, '乙');
+      m.setHitOverride('客户名称', ORG, 2, ORG, '丙');
+      eq('三处互不串', T.processText(doc, m).split('\n').join('|'), '甲|乙|丙');
+    }
+
+    // ③ 只改一处，其余保持原样（不脱）
+    {
+      const m = Mapper.prototype && new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.skipHit('客户名称', ORG, 1);
+      m.skipHit('客户名称', ORG, 2);
+      m.setHitOverride('客户名称', ORG, 0, ORG, '仅此处');
+      const out = T.processText(doc, m).split('\n');
+      eq('只改一处其余保留', out.join('|'), '仅此处|' + ORG + '|' + ORG);
+    }
+
+    // ④ 取消改写后回到默认
+    {
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.setHitOverride('客户名称', ORG, 0, ORG, '临时');
+      m.clearHitOverride('客户名称', ORG, 0);
+      ok('取消后走默认假名', /^单位[A-Z]$/.test(T.processText(ORG, m)), true);
+    }
+
+    // ⑤ 计数不受影响（回归：桥接 pending 序号曾把 count 算重）
+    {
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.setHitOverride('客户名称', ORG, 1, ORG, '乙');
+      T.processText(doc, m);
+      const rec = Array.from(m.records.values())[0];
+      ok('三步改写后 totalHits 仍为 3', m.totalHits() === 3, m.totalHits());
+      ok('记录次数为 3', rec && rec.count === 3, rec && rec.count);
+    }
+  })();
+
   // ---- 汇总 ----
   console.log('');
   if (fail) {

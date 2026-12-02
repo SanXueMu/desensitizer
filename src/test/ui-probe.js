@@ -297,6 +297,58 @@ ok('审计三按钮可用', !byId.btnAudit.disabled && !byId.btnAuditCsv.disable
     setAsk(null);
   }
 
+  // ================= 每个位置单独改 =================
+  // 用户要求：具体值里每个位置的值能够单独改（同一公司名在不同格子可脱成不同结果）。
+  console.log('== 位置明细：每个位置单独改 ==');
+  {
+    const csv = '客户单位,手机号\n' +
+      '澜州博越电子科技有限公司,13800001111\n' +
+      '澜州博越电子科技有限公司,13800002222\n';
+    byId.btnClear._l.click();
+    byId.picker.files = [new CTX.File([new TextEncoder().encode(csv)], 'loc-edit.csv')];
+    byId.picker._l.change();
+    byId.btnRun._l.click();
+    await new Promise(function (r) { setTimeout(r, 2500); });
+
+    const cfg = byId.cfgBody;
+    const exps = cfg.querySelectorAll('.cfg-expand');
+    for (let i = 0; i < exps.length; i++) {
+      exps[i]._l.click();
+      await new Promise(function (r) { setTimeout(r, 120); });
+      if (cfg.querySelectorAll('.valitem').length) break;
+    }
+    const locBtn = cfg.querySelectorAll('.valloc')[0];
+    ok('有「位置」按钮', !!locBtn, locBtn && locBtn.textContent);
+    locBtn.click({ preventDefault() {}, stopPropagation() {}, target: locBtn });
+    await new Promise(function (r) { setTimeout(r, 200); });
+
+    const locItems = cfg.querySelectorAll('.locitem');
+    ok('位置明细里有「改」按钮', locItems.length > 0 && cfg.querySelectorAll('.locedit').length > 0,
+      cfg.querySelectorAll('.locedit').length);
+    ok('每个位置各有独立「改」按钮',
+      cfg.querySelectorAll('.locedit').length === locItems.length,
+      cfg.querySelectorAll('.locedit').length + '/' + locItems.length);
+
+    // 点第 2 个位置的「改」，填自定义文本
+    setAsk(null);
+    cfg.querySelectorAll('.locedit')[1]._l.click({ preventDefault() {}, stopPropagation() {}, target: cfg.querySelectorAll('.locedit')[1] });
+    await new Promise(function (r) { setTimeout(r, 150); });
+    const ov = document.getElementById('askOverlay');
+    ok('打开位置级弹窗', !!ov);
+    ov.querySelectorAll('.ask-input')[0].value = '定制单位';
+    ov.querySelectorAll('.ask-btn-primary')[0]._l.click();
+    await new Promise(function (r) { setTimeout(r, 250); });
+
+    const ed2 = cfg.querySelectorAll('.locedit')[1];
+    ok('该位置标记为「已改」', ed2.textContent === '已改', ed2.textContent);
+    ok('位置行显示改后结果', /定制单位/.test(cfg.querySelectorAll('.locitem')[1].textContent),
+      cfg.querySelectorAll('.locitem')[1].textContent);
+    // 其它位置不受影响
+    ok('其它位置仍是「改」', cfg.querySelectorAll('.locedit')[0].textContent === '改',
+      cfg.querySelectorAll('.locedit')[0].textContent);
+    setAsk(null);
+  }
+
   // ================= 下载位置提示必须醒目 =================
   // 用户要求：每次下载都提醒保存到哪个具体位置，且要显眼到不会被忽略。
   console.log('== 下载位置提示 ==');
