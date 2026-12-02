@@ -8,6 +8,7 @@
 # 触发方式：
 #   1. Actions 页面手动点 "Run workflow"（workflow_dispatch）
 #   2. 推 tag（v4.0.0 之类）自动构建并创建 Release
+#   3. 推 main / 提 PR → 只跑测试 job，不出包（提前发现代码问题）
 #
 # 产物：
 #   - artifact：脱敏工具-windows-exe（保留 90 天）
@@ -23,10 +24,15 @@ on:
         description: '版本号（如 4.0.0），留空则读 src/version.json'
         required: false
         type: string
-  # 推 tag 自动构建 + 发 Release
+  # 推 main / PR / tag 都触发；build-windows job 用 if 限制只在 tag 时出包（见下方）
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: write       # 创建 Release 需要
@@ -65,6 +71,8 @@ jobs:
   build-windows:
     name: 构建 exe
     needs: [test]
+    # 只在推 tag 时出包；推 main / PR 只跑上面的 test job
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
