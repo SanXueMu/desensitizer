@@ -263,9 +263,10 @@
     setHitOverride(typeName, original, idx, replacement, masked) {
       const k = Mapper.key(typeName, original) + '\u0000' + idx;
       const rep = String(replacement == null ? '' : replacement);
-      const mk = String(masked == null ? '' : masked);
-      if (!rep && !mk) { this.hitOverrides.delete(k); return this; }
-      this.hitOverrides.set(k, { replacement: rep || original, masked: mk });
+      // masked 省略时 = "只改脱敏范围，假名照常自动生成"
+      const mk = masked == null ? null : String(masked);
+      if (!rep) { this.hitOverrides.delete(k); return this; }
+      this.hitOverrides.set(k, { replacement: rep, masked: mk });
       return this;
     }
 
@@ -380,11 +381,18 @@
         // 改写这一处同样算作"命中一次"，必须走 _hit + 计数，否则审计里少算。
         if (rec) this._hit(rec, this.currentLoc);
         if (rec) this._touch(rec);
+        // ho.replacement = 这一处真正要脱敏的那一段；其余部分原样保留。
+        // 例：「东溪宏源工程机械有限公司」只填「东溪宏源工程机械」
+        //     → 「<假名>有限公司」，而不是把「有限公司」抹掉。
         const at = original.indexOf(ho.replacement);
-        if (at >= 0) {
-          return original.slice(0, at) + ho.masked + original.slice(at + ho.replacement.length);
+        // 假名：用户显式指定就用它；否则按类型自动生成（与整值改写一致）
+        let mk = ho.masked;
+        if (mk == null || mk === '') mk = this.build(typeName, ho.replacement);
+        if (at < 0) {
+          // 指定的段不在这段原文里（多半是同一个值在不同处形态不同）→ 整段换成假名
+          return mk;
         }
-        return ho.masked;
+        return original.slice(0, at) + mk + original.slice(at + ho.replacement.length);
       }
 
       if (rec) {

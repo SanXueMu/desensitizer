@@ -988,7 +988,33 @@ function newMapper(opts) { return new Mapper(opts || {}); }
       ok('取消后走默认假名', /^单位[A-Z]$/.test(T.processText(ORG, m)), true);
     }
 
-    // ⑤ 计数不受影响（回归：桥接 pending 序号曾把 count 算重）
+    // ⑤ 只脱其中一段：其余部分必须保留（用户实测踩到的坑）
+    //    识别值「东溪宏源工程机械有限公司」只填「东溪宏源工程机械」
+    //    输出应是「单位X有限公司」，不能把「有限公司」抹掉。
+    {
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.setHitOverride('客户名称', ORG, 0, '东溪嘉顺汽车零部件');
+      const out = T.processText(ORG, m);
+      ok('只脱其中一段，其余保留', /^单位[A-Z]有限公司$/.test(out), out);
+    }
+    // 三处里只改第 2 处，其余仍是统一假名
+    {
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.setHitOverride('客户名称', ORG, 1, '东溪嘉顺汽车零部件');
+      const out = T.processText(doc, m).split('\n');
+      ok('第2处只脱前半段', /^单位[A-Z]有限公司$/.test(out[1]), out[1]);
+      ok('第1处保持默认', /^单位[A-Z]$/.test(out[0]), out[0]);
+      ok('第3处保持默认', /^单位[A-Z]$/.test(out[2]), out[2]);
+      ok('第1处与第3处假名一致', out[0] === out[2], out[0] + '/' + out[2]);
+    }
+    // 显式指定脱成什么（整段替换）
+    {
+      const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+      m.setHitOverride('客户名称', ORG, 0, ORG, '客户甲');
+      eq('显式指定整段替换', T.processText(ORG, m), '客户甲');
+    }
+
+    // ⑥ 计数不受影响（回归：桥接 pending 序号曾把 count 算重）
     {
       const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
       m.setHitOverride('客户名称', ORG, 1, ORG, '乙');

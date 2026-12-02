@@ -1443,7 +1443,7 @@
               if (hv) {
                 const tag = document.createElement('span');
                 tag.className = 'lochit-edit';
-                tag.textContent = ' → ' + (hv.masked || '');
+                tag.textContent = ' → 只脱「' + (hv.replacement || '') + '」';
                 lt.appendChild(tag);
               }
               const hed = document.createElement('button');
@@ -1451,16 +1451,22 @@
               hed.className = 'locedit' + (hv ? ' is-set' : '');
               hed.textContent = hv ? '已改' : '改';
               hed.title = hv
-                ? '这一处当前脱成「' + (hv.masked || '') + '」（点此重改）'
-                : '只改这一处：单独指定这里要脱成什么';
+                ? '这一处只脱「' + (hv.replacement || '') + '」，其余原样保留（点此重改）'
+                : '只改这一处：单独指定这里要脱敏的那一段';
               hed.addEventListener('click', function (ev) {
                 ev.preventDefault();
                 ev.stopPropagation();
+                // 语义与整值「改」保持一致：这里填的是**这一处真正要脱敏的那一段**，
+                // 其余部分原样保留。
+                // 例：识别值「东溪宏源工程机械有限公司」，填「东溪宏源工程机械」
+                //     → 输出「单位X有限公司」（后半截保住），而不是把后半截抹掉。
                 askText({
                   title: '单独修改这一处',
                   label: (h.label || ('第 ' + (hi + 1) + ' 处')) + ' · 识别值：' + v.original,
-                  value: hv && hv.masked ? hv.masked : v.original,
-                  hint: '这一处将显示为上面填的内容。留空或填回识别值 = 恢复为原样（跟随该值的统一设置）。',
+                  value: hv && hv.replacement ? hv.replacement : v.original,
+                  hint: '填写**这一处真正要脱敏的那一段**，其余部分原样保留。' +
+                    '例：识别值「东溪宏源工程机械有限公司」，只填「东溪宏源工程机械」，' +
+                    '输出就是「假名有限公司」。留空或填回识别值 = 跟随该值的统一设置。',
                   okText: '确定',
                   resetText: '恢复为原值',
                   resetActive: !!hv
@@ -1469,11 +1475,7 @@
                   const val = String(next).trim();
                   if (!v.hitOverrides) v.hitOverrides = {};
                   if (!val || val === v.original) delete v.hitOverrides[hi];
-                  else {
-                    // replacement = 这一格里真正被替换的文本 = 该值的识别值（整段）
-                    // 用户填的是"脱成什么"，所以用整段替换、指定假名
-                    v.hitOverrides[hi] = { replacement: v.original, masked: val };
-                  }
+                  else v.hitOverrides[hi] = { replacement: val };
                   refreshFileBlock(it);
                 });
               });
@@ -1901,7 +1903,7 @@
               Object.keys(v.hitOverrides).forEach(function (hi) {
                 const hv = v.hitOverrides[hi];
                 if (!hv) return;
-                mapper.setHitOverride(f.type, v.original, Number(hi), hv.replacement, hv.masked);
+                mapper.setHitOverride(f.type, v.original, Number(hi), hv.replacement);
                 nHitEdit += 1;
               });
             }
