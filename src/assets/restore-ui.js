@@ -105,9 +105,13 @@
    * 匹配率必然 0%——这正是"txt 匹配 100%、xlsx 匹配 0%"的根因。
    */
   async function extractOfficeText(buf) {
-    if (!DZ.zip || !DZ.zip.unzip) return null;
+    // 注意：zip.js 是 Object.assign 挂到 DZ 上的，导出的是 DZ.unzip / DZ.createZip，
+    // **没有 DZ.zip.unzip**（早期写成 DZ.zip.unzip 会恒为 undefined，
+    // 于是这里直接 return null → 回退乱码文本 → xlsx 永远匹配 0%）。
+    const unzip = DZ.unzip || (DZ.zip && DZ.zip.unzip);
+    if (typeof unzip !== 'function') return null;
     let files;
-    try { files = await DZ.zip.unzip(buf); } catch (e) { return null; }
+    try { files = await unzip.call(DZ, buf); } catch (e) { return null; }
     const dec = new TextDecoder('utf-8');
     const parts = [];
     // xlsx：先拿共享字符串表，再扫每个工作表取 t="s" 的索引

@@ -351,6 +351,8 @@ console.log('== 局部改写（只脱其中一段）的还原 ==');
   console.log('== 还原页：Office 文件文本抽取 ==');
   const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'assets', 'restore-ui.js'), 'utf8');
   ok('按 ZIP 魔数识别 Office 文件', /0x50.*0x4B[\s\S]{0,40}0x03/.test(uiSrc), true);
+  // 回归：zip.js 挂在 DZ 上是 DZ.unzip，不存在 DZ.zip.unzip
+  ok('用 DZ.unzip 解包（不是 DZ.zip.unzip）', /DZ\.unzip\s*\|\|/.test(uiSrc), true);
   ok('支持共享字符串 t="s"', uiSrc.indexOf('t="s"') >= 0, true);
   ok('支持内联字符串 t="inlineStr"', uiSrc.indexOf('inlineStr') >= 0, true);
   ok('支持 docx 的 w:t 文本', uiSrc.indexOf('w:t') >= 0 || uiSrc.indexOf('word/document') >= 0, true);
