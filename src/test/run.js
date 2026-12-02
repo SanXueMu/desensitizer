@@ -594,6 +594,77 @@ function newMapper(opts) { return new Mapper(opts || {}); }
     ok('isSkipped 未标记返回 false', m.isSkipped('手机号', '99999999999') === false);
   }
 
+  // ================= v4.1 位置追踪 + 逐处脱敏 =================
+  console.log('');
+  console.log('== 位置追踪与逐处脱敏：每个值能看到出现在哪，可逐处开关 ==');
+
+  (function () {
+    const M = require(path.join(__dirname, '../core/mapper.js'));
+    const T = require(path.join(__dirname, '../core/text.js'));
+    const PHONE = '13800001111';
+
+    // 1) 每次命中都记位置
+    {
+      const m = new M.Mapper({});
+      ['第1行 ' + PHONE, '第2行 ' + PHONE, '第3行 ' + PHONE].forEach(function (ln, i) {
+        T.processText(ln, m, { loc: { label: '第 ' + (i + 1) + ' 行' } });
+      });
+      const rec = Array.from(m.records.values()).find(function (r) { return r.type === '手机号'; });
+      ok('位置：记录到 3 处', rec && rec.hits && rec.hits.length === 3, rec && rec.hits && rec.hits.length);
+      ok('位置：标签正确', rec && rec.hits.map(function (h) { return h.label; }).join(',') === '第 1 行,第 2 行,第 3 行',
+        rec && rec.hits.map(function (h) { return h.label; }).join(','));
+      ok('位置：count 与 hits 一致', rec && rec.count === rec.hits.length, rec && rec.count);
+    }
+
+    // 2) 逐处跳过：只保留第 2 处
+    {
+      const m = new M.Mapper({});
+      m.skipHit('手机号', PHONE, 1);
+      const outs = ['第1行 ' + PHONE, '第2行 ' + PHONE, '第3行 ' + PHONE].map(function (ln, i) {
+        return T.processText(ln, m, { loc: { label: '第 ' + (i + 1) + ' 行' } });
+      });
+      ok('逐处跳过：第1处脱敏', outs[0].indexOf(PHONE) < 0, outs[0]);
+      ok('逐处跳过：第2处保留原文', outs[1].indexOf(PHONE) >= 0, outs[1]);
+      ok('逐处跳过：第3处脱敏', outs[2].indexOf(PHONE) < 0, outs[2]);
+    }
+
+    // 3) 取消逐处跳过 + 查询
+    {
+      const m = new M.Mapper({});
+      m.skipHit('手机号', PHONE, 0);
+      ok('isHitSkipped 命中', m.isHitSkipped('手机号', PHONE, 0) === true);
+      m.unskipHit('手机号', PHONE, 0);
+      ok('unskipHit 生效', m.isHitSkipped('手机号', PHONE, 0) === false);
+    }
+
+    // 4) 未跳过的那处不影响别的值
+    {
+      const m = new M.Mapper({});
+      m.skipHit('手机号', PHONE, 0);
+      const a = T.processText('x ' + PHONE, m, { loc: { label: '第 1 行' } });
+      const b = T.processText('y 13900002222', m, { loc: { label: '第 2 行' } });
+      ok('逐处跳过只影响目标值', a.indexOf(PHONE) >= 0 && b.indexOf('13900002222') < 0, a + ' | ' + b);
+    }
+
+    // 5) recordMasked（PDF 用）也记位置
+    {
+      const m = new M.Mapper({});
+      m.recordMasked('姓名', '张示例', '姓名A', '第 2 页');
+      m.recordMasked('姓名', '张示例', '姓名A', '第 5 页');
+      const rec = Array.from(m.records.values()).find(function (r) { return r.original === '张示例'; });
+      ok('recordMasked：记录 2 处页码', rec && rec.hits && rec.hits.length === 2, rec && rec.hits && rec.hits.length);
+      ok('recordMasked：页码解析', rec && rec.hits[0].page === 2 && rec.hits[1].page === 5,
+        rec && rec.hits.map(function (h) { return h.page; }).join(','));
+    }
+
+    // 6) currentLoc 不串味
+    {
+      const m = new M.Mapper({});
+      T.processText('a ' + PHONE, m, { loc: { label: '第 1 行' } });
+      ok('currentLoc 处理后还原', m.currentLoc === null, m.currentLoc);
+    }
+  })();
+
   // ---- 汇总 ----
   console.log('');
   if (fail) {
