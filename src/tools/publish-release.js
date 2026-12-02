@@ -20,7 +20,7 @@
  *   manifest.js            ← 浏览器启动器读（<script src> 注入）
  *   脱敏工具.html           ← 最新载荷（浏览器版直载）
  *   分发包/脱敏工具v4.0.zip  ← 鸿蒙/无壳场景
- *   安装包/脱敏工具_<ver>_x64-setup.exe  ← Windows（从 GitHub Release 下载后放进来）
+ *   安装包/Desensitizer_<ver>_x64-setup.exe ← Windows（从 GitHub Release 下载后放进来）
  *   安装包/脱敏工具-<ver>.app.zip        ← macOS
  *   releases/<ver>/        ← 本版本全部文件的快照（回滚用）
  */
@@ -104,7 +104,7 @@ function main() {
   }
   const appDir = path.join(DIST, '脱敏工具-' + VERSION + '.app');
   if (fs.existsSync(appDir)) {
-    console.log('ℹ 检测到 ' + path.basename(appDir) + '，请自行 zip 后放到 dist/安装包/ 再重跑（本脚本不打 zip）');
+    console.log('ℹ 检测到 ' + path.basename(appDir) + '，请 zip 成 Desensitizer-' + VERSION + '-macos.zip 放到 dist/安装包/ 再重跑');
   }
 
   // 快照到 releases/<ver>/
