@@ -19,11 +19,21 @@ use std::time::Duration;
 use crate::data_dir;
 use crate::signature;
 
-/// 更新源（发版时改这里，或改成运行时读配置）
+/// 更新源 —— 公司 MinIO 存储桶（桶 update / 前缀 pii/）
+///
+/// ★ 端口必须用 9000（S3 API）。9001 是 MinIO Console 管理后台，
+///   对任何路径都返回 SPA 的 index.html（200 + text/html + nosniff），
+///   填 9001 会把 HTML 当 JSON 解析失败，且 nosniff 会拦死启动器的 script 注入。
+///   浏览器里看到的 https://192.168.8.6:9001/browser/update/pii/ 是管理页面，不是对象地址。
+///
+/// 结构：{base}/manifest.json + manifest.sig + {版本}/脱敏工具.html
+/// 例：  https://192.168.8.6:9000/update/pii/manifest.json
+///
+/// 证书由公司内部 CA（CN=zthcpa-WIN-5R8ND0DRFD0-CA）签发，
+/// 编译时必须加 `--features company-ca`，否则 reqwest 验 TLS 失败。
+///
 /// 为空数组 = 不检查更新（本地开发 / 未部署时的安全默认）
-const UPDATE_SOURCES: &[&str] = &[
-    // 例：'https://gitlab.company.com/api/v4/projects/<id>/releases/permalink/latest/downloads'
-];
+const UPDATE_SOURCES: &[&str] = &["https://192.168.8.6:9000/update/pii"];
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 

@@ -224,13 +224,18 @@ function buildManifest(pkg) {
   //
   // 两者内容一致，只是包装不同。发版时两个文件都要上传。
   // ---------------------------------------------------------------
+  // 下载地址：绝对 URL，供浏览器启动器「下载新版」按钮和鸿蒙用户直取 zip。
+  // 由 --base <url> 传入更新源根地址（不带尾斜杠），例：
+  //   node build.js --all --base https://192.168.8.6:9000/update/pii
+  // 未传则留空，启动器会显示「下载」按钮但 href 无效。
+  const base = (process.argv.find(a => a.startsWith('--base=')) || '').slice(7).replace(/\/+$/, '');
+  const downloadUrl = base ? base + '/' + manifest.harmony.file : '';
   const jsManifest = {
     version: manifest.version,
     date: manifest.date,
     notes: manifest.notes,
     mandatoryBelow: manifest.minShell || '',
-    // 下载地址：CI 发布后填真实地址；本地构建时留空，启动器会显示"下载"按钮但 href 无效
-    download: '',
+    download: downloadUrl,
     sha256: manifest.payload.sha256,
   };
   const jsPath = path.join(relDir, 'manifest.js');
