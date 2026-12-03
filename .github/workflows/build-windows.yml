@@ -135,7 +135,10 @@ jobs:
         # --bundles nsis：显式只做 NSIS 安装包。
         # tauri.conf.json 里 targets 是 [nsis, dmg, app]，Tauri 会按平台过滤，
         # 但显式指定更快、日志更干净，也避免将来配置变动带来的意外。
-        run: cargo tauri build --bundles nsis
+        # --features company-ca：更新源是公司 MinIO（内网 IP + 内部 CA 签发的证书），
+        # reqwest 默认用 webpki-roots 不认公司 CA，不加这个 exe 的自动更新必失败。
+        # 证书文件 certs/company-ca.crt 已随仓库提交。
+        run: cargo tauri build --bundles nsis --features company-ca
 
       # GitHub Release 资产名会过滤非 ASCII 字符（实测「脱敏工具_4.0.0_x64-setup.exe」
       # 上传后变成「_4.0.0_x64-setup.exe」）。所以上传前主动改成 ASCII 名，
