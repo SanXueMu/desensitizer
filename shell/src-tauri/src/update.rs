@@ -111,6 +111,15 @@ fn cmp_version(a: &str, b: &str) -> std::cmp::Ordering {
 #[cfg(feature = "company-ca")]
 const COMPANY_CA_PEM: &[u8] = include_bytes!("../certs/company-ca.crt");
 
+/// 进程内共享的 HTTP 客户端。
+///
+/// 一次更新要发 3 个请求（manifest / sig / 载荷），若每个都新建 client：
+///   - 每次重新解析一遍公司根证书，日志里会重复出现「已加载公司内部 CA 根证书」
+///   - 每次重新做 TLS 握手，三个请求之间无法复用连接
+/// 缓存后只建一次，日志干净、连接复用。
+static CLIENT: std::sync::OnceLock<Result<reqwest::blocking::Client, String>> =
+    std::sync::OnceLock::new();
+
 fn build_client() -> Result<reqwest::blocking::Client, String> {
     #[allow(unused_mut)]
     let mut b = reqwest::blocking::Client::builder().timeout(CHECK_TIMEOUT);
@@ -129,8 +138,13 @@ fn build_client() -> Result<reqwest::blocking::Client, String> {
     b.build().map_err(|e| format!("初始化 HTTP 客户端失败：{}", e))
 }
 
+/// 取共享客户端（首次调用时构建，之后复用）。
+fn client() -> Result<&'static reqwest::blocking::Client, String> {
+    CLIENT.get_or_init(build_client).as_ref().map_err(|e| e.clone())
+}
+
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
-    let client = build_client()?;
+    let client = client()?;
     let resp = client.get(url).send().map_err(|e| format!("请求失败：{}", e))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
