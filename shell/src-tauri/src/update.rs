@@ -160,7 +160,20 @@ fn client() -> Result<&'static reqwest::blocking::Client, String> {
 
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
     let client = client()?;
-    let resp = client.get(url).send().map_err(|e| format!("请求失败：{}", e))?;
+    let resp = client.get(url).send().map_err(|e| {
+        // 展开完整错误链：{e} 只给顶层信息（如 "error sending request"），
+        // 真正原因（DNS / 证书 / 连接被拒）在 source() 里。少了它，
+        // 排障只能看到一句无信息量的话。
+        let mut msg = format!("请求失败：{}", e);
+        let mut src = std::error::Error::source(&e);
+        let mut depth = 1;
+        while let Some(s) = src {
+            msg.push_str(&format!(" | 原因{}：{}", depth, s));
+            src = s.source();
+            depth += 1;
+        }
+        msg
+    })?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
