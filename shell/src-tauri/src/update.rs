@@ -49,14 +49,29 @@ pub fn log(msg: &str) {
 }
 
 /// 本地载荷版本号（存在 manifest.json 里的 version 字段）
+/// 本地版本号 —— 判断"是否需要更新"的唯一依据。
+///
+/// ⚠️ 这里取**两个来源的较大者**，不能只读缓存清单：
+///   ① 二进制内置版本（CARGO_PKG_VERSION）—— 用户实际装的那一版
+///   ② 上次自动更新成功时写下的 manifest.json 里的版本
+///
+/// 为什么必须取大者：全新安装时 ②不存在，若只读 ②会得到 "0.0.0"，
+/// 于是远端任意版本都 > 0.0.0，导致每次启动都重新下载一遍载荷（白耗流量）。
+/// 反之若只读 ①，用户自动更新到 v4.0.1 后（未重装），本地版本仍显示 4.0.0，
+/// 会反复下载同一个 4.0.1。
+///
+/// 与文件内容无关：载荷内容变了但 version 没涨，**不会**触发更新。
 fn local_version() -> String {
-    let p = data_dir().join("manifest.json");
-    if let Ok(raw) = fs::read_to_string(&p) {
-        if let Some(v) = extract_json_string(&raw, "version") {
-            return v;
-        }
+    let embedded = env!("CARGO_PKG_VERSION");
+
+    let cached = fs::read_to_string(data_dir().join("manifest.json"))
+        .ok()
+        .and_then(|raw| extract_json_string(&raw, "version"));
+
+    match cached {
+        Some(c) if cmp_version(&c, embedded) == std::cmp::Ordering::Greater => c,
+        _ => embedded.to_string(),
     }
-    "0.0.0".to_string()
 }
 
 /// 极简 JSON 字段提取（避免为一个字段引入 serde 用于解析整份 manifest 的冗余；
@@ -165,8 +180,8 @@ pub fn check_and_apply() {
 
     for base in UPDATE_SOURCES {
         match try_update(base) {
-            Ok(Some(ver)) => {
-                log(&format!("更新成功：{} → 新版本 {}（下次启动生效）", local_version(), ver));
+            Ok(Some((from, to))) => {
+                log(&format!("更新成功：{} → 新版本 {}（下次启动生效）", from, to));
                 return;
             }
             Ok(None) => {
@@ -181,7 +196,7 @@ pub fn check_and_apply() {
     }
 }
 
-fn try_update(base: &str) -> Result<Option<String>, String> {
+fn try_update(base: &str) -> Result<Option<(String, String)>, String> {
     let base = base.trim_end_matches('/');
 
     // ① 拉 manifest + 签名
@@ -229,7 +244,11 @@ fn try_update(base: &str) -> Result<Option<String>, String> {
         .map_err(|e| format!("写 manifest 失败：{}", e))?;
 
     log(&format!("载荷已更新：{} 字节 sha256={}", payload.len(), actual_sha));
-    Ok(Some(remote))
+
+    // 把"更新前版本"一起带出去：此处 local 变量已不再受写缓存影响，
+    // 若改成调用 local_version() 会读到刚写进磁盘的新版本，日志变成
+    // 「4.0.1 → 4.0.1」这种误导排障的文案。
+    Ok(Some((local, remote)))
 }
 
 /// SHA-256（自己算，避免多引一个 crate 版本冲突）

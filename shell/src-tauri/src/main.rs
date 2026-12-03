@@ -73,6 +73,13 @@ fn resolve_payload() -> PathBuf {
             let _ = fs::remove_file(&downloaded);
             update::log("应用已升级/首次运行，清除旧的下载载荷缓存");
         }
+        // 同时清掉缓存的清单：里面记着"上次更新到的版本"，
+        // 应用都换新了，这份记录就过期了，不清会让版本判断读到旧值。
+        let cached_manifest = dir.join("manifest.json");
+        if cached_manifest.exists() {
+            let _ = fs::remove_file(&cached_manifest);
+            update::log("应用已升级/首次运行，清除旧的清单缓存");
+        }
         let _ = fs::write(&owner, APP_VERSION);
     }
 
