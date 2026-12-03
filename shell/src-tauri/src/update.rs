@@ -33,7 +33,7 @@ use crate::signature;
 /// 编译时必须加 `--features company-ca`，否则 reqwest 验 TLS 失败。
 ///
 /// 为空数组 = 不检查更新（本地开发 / 未部署时的安全默认）
-const UPDATE_SOURCES: &[&str] = &["https://192.168.8.6:9000/update/pii"];
+const UPDATE_SOURCES: &[&str] = &["https://192.168.8.6:9000/update/pii/publish"];
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 
