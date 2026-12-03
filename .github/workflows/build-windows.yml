@@ -130,6 +130,19 @@ jobs:
             Write-Host "未配置 SIGNING_KEY secret，跳过公钥同步（不影响出包）"
           }
 
+      # 公司根证书必须存在于 certs/，否则 --features company-ca 的
+      # include_bytes! 会编译失败（好在会失败，不会静默出个连不上更新源的包）。
+      # 这里提前显式检查，把"失败原因"从晦涩的编译错误变成一句人话。
+      - name: 检查公司根证书
+        shell: pwsh
+        run: |
+          $p = "shell/src-tauri/certs/company-ca.crt"
+          if (-not (Test-Path $p)) { throw "缺少 $p —— 更新源用公司内部 CA，必须有根证书" }
+          $c = Get-Content $p -Raw
+          if ($c -notmatch "BEGIN CERTIFICATE") { throw "$p 不是 PEM 格式证书" }
+          $h = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower()
+          Write-Host "根证书 OK，SHA256=$h"
+
       - name: 构建 exe
         working-directory: shell/src-tauri
         # --bundles nsis：显式只做 NSIS 安装包。
