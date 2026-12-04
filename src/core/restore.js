@@ -18,8 +18,8 @@
 (function (root, factory) {
   const mod = factory(
     typeof module === 'object' && module.exports
-      ? { table: require('./table.js') }
-      : { table: (root.DZ = root.DZ || {}) }
+      ? { table: require('./table.js'), zip: require('./zip.js') }
+      : { table: (root.DZ = root.DZ || {}), zip: (root.DZ = root.DZ || {}) }
   );
   if (typeof module === 'object' && module.exports) module.exports = mod;
   else Object.assign(root.DZ, mod);
@@ -27,6 +27,7 @@
   'use strict';
 
   const table = deps.table;
+  const zip = deps.zip;
 
   /** 这些类型按策略不保留原文，永远不参与还原 */
   const NEVER = { '密钥/口令': 1, '国家秘密标识': 1, '影像/生物识别': 1 };
@@ -77,6 +78,8 @@
     for (let r = 1; r < rows.length; r++) {
       const row = rows[r];
       if (!row || !row.length) continue;
+      // v4.0.x：表尾的「处理参数」行是元数据，不是映射条目（meta 由 parseMappingMeta 单独提取）
+      if (String(row[0] == null ? '' : row[0]).trim() === '处理参数') continue;
       const type = String(row[iType] == null ? '' : row[iType]).trim();
       const original = String(row[iOrig] == null ? '' : row[iOrig]);
       const masked = String(row[iMask] == null ? '' : row[iMask]);
@@ -88,7 +91,31 @@
         count: parseInt(row[iCnt], 10) || 0,
       });
     }
-    return { entries: entries, header: header, skippedRows: skipped };
+    return { entries: entries, header: header, skippedRows: skipped, meta: parseMappingMeta(rows) };
+  }
+
+  /**
+   * v4.0.x：从映射表的「处理参数」行提取脱敏模式（姓名=/归属地=/序号=）。
+   * 沿用历史映射时必须模式一致，否则同一原文会得到不同假名，还原必错。
+   * 老版本映射表没有这一行 → meta 为空对象，由调用方决定是否放行。
+   */
+  function parseMappingMeta(rows) {
+    const meta = {};
+    if (!rows || !rows.length) return meta;
+    for (let r = 0; r < Math.min(rows.length, 60); r++) {
+      const row = rows[r];
+      if (!row || !row.length) continue;
+      if (String(row[0] == null ? '' : row[0]).trim() !== '处理参数') continue;
+      const s = String(row[1] == null ? '' : row[1]);
+      const m1 = /姓名=(\S+?)(?:；|$)/.exec(s);
+      const m2 = /归属地=(\S+?)(?:；|$)/.exec(s);
+      const m3 = /序号=(数字|字母)/.exec(s);
+      if (m1) meta.nameMode = m1[1];
+      if (m2) meta.geoMode = m2[1];
+      if (m3) meta.seqMode = m3[1] === '数字' ? 'num' : 'alpha';
+      break;
+    }
+    return meta;
   }
 
   // ------------------------------------------------------------------
@@ -455,7 +482,74 @@
       'ini', 'conf', 'cfg', 'properties', 'csv', 'tsv', 'js', 'ts', 'py', 'java', 'sh', 'bat', 'ps1'],
     word: ['docx', 'doc', 'wps', 'wpt', 'rtf'],
     sheet: ['xlsx'],
+    // v4.0.x：压缩包。解包后对每个成员按上面三类还原，保持目录结构重新打包。
+    archive: ['zip'],
   };
+
+  // 压缩包还原的安全上限（防 zip 炸弹 / 误拖整个硬盘）
+  const ZIP_LIMITS = {
+    members: 2000,          // 最多成员数
+    totalBytes: 200 * 1024 * 1024,   // 解压后总量 200MB
+    memberBytes: 50 * 1024 * 1024,   // 单文件 50MB
+    depth: 3,               // 嵌套 zip 最多 3 层
+  };
+
+  /** 压缩包成员路径安全检查：拒绝路径穿越与绝对路径 */
+  function safeZipPath(name) {
+    const s = String(name || '');
+    if (!s || s.length > 1024) return false;
+    if (s.charCodeAt(0) === 47 || s.charCodeAt(0) === 92) return false;         // / 开头
+    if (/^[A-Za-z]:[\\/]/.test(s)) return false;                                 // C:\ 开头
+    const parts = s.split(/[\\/]/);
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === '..') return false;                                       // 上跳
+    }
+    return true;
+  }
+
+  /**
+   * 压缩包还原（v4.0.x）。
+   * 解包 → 对每个成员调 restoreMember → 保持原目录结构重新打包。
+   * 嵌套 zip 递归展开（最多 depth 层）；restoreMember 返回 null 表示该成员原样带过。
+   *
+   * @param {Uint8Array} buf
+   * @param {(name:string, data:Uint8Array, depth:number) => Promise<{bytes:Uint8Array, hits:number, outName?:string}|null>} restoreMember
+   * @param {number} depth 嵌套层数（根传 0）
+   * @returns {Promise<{bytes:Uint8Array, hits:number, members:number, skipped:number}>}
+   */
+  async function restoreZip(buf, restoreMember, depth) {
+    depth = depth || 0;
+    if (depth >= ZIP_LIMITS.depth) throw new Error('压缩包嵌套超过 ' + ZIP_LIMITS.depth + ' 层，已停止展开');
+    let files;
+    try { files = await zip.unzip(buf); }
+    catch (e) { throw new Error('不是有效的 zip：' + (e && e.message ? e.message : e)); }
+
+    const names = Array.from(files.keys());
+    if (names.length > ZIP_LIMITS.members) throw new Error('压缩包成员 ' + names.length + ' 个，超过上限 ' + ZIP_LIMITS.members);
+    let total = 0;
+    const entries = [];
+    let hits = 0, skipped = 0;
+
+    for (const name of names) {
+      if (!safeZipPath(name)) { skipped++; continue; }                     // 路径穿越：丢弃并计数
+      if (!name || /[\\/]$/.test(name)) { entries.push({ name: name, data: new Uint8Array(0) }); continue; } // 目录项
+      const data = files.get(name);
+      total += data.byteLength;
+      if (data.byteLength > ZIP_LIMITS.memberBytes) throw new Error('成员「' + name + '」' + Math.round(data.byteLength / 1048576) + 'MB，超过单文件上限');
+      if (total > ZIP_LIMITS.totalBytes) throw new Error('解压后总量超过 ' + Math.round(ZIP_LIMITS.totalBytes / 1048576) + 'MB');
+
+      const r = await restoreMember(name, data, depth);
+      if (r) {
+        hits += r.hits || 0;
+        entries.push({ name: r.outName || name, data: r.bytes });
+      } else {
+        skipped++;
+        entries.push({ name: name, data: data });
+      }
+    }
+    const bytes = await zip.createZip(entries);
+    return { bytes: bytes, hits: hits, members: entries.length, skipped: skipped };
+  }
 
   /** 该扩展名是否支持还原 */
   function canRestore(ext) {
@@ -488,6 +582,9 @@
     makeRestoreMapper: makeRestoreMapper,
     canRestore: canRestore,
     unreachableReason: unreachableReason,
+    ZIP_LIMITS: ZIP_LIMITS,
+    safeZipPath: safeZipPath,
+    restoreZip: restoreZip,
     RESTORABLE_EXT: RESTORABLE_EXT,
     escapeRegExp: escapeRegExp,
     countOf: countOf,

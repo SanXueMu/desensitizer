@@ -42,6 +42,7 @@ function versionInfo() {
 /** 顺序必须与 index.html 中的 <script> 顺序一致，模块之间有依赖 */
 const SCRIPTS = [
   'core/rules.js',
+  'core/geo-dict.js',
   'core/mapper.js',
   'core/text.js',
   'core/table.js',

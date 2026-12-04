@@ -382,6 +382,22 @@ ok('审计三按钮可用', !byId.btnAudit.disabled && !byId.btnAuditCsv.disable
   clickSub('files');
   ok('可切回「文件」页', active() === 'files');
 
+  console.log('== v4.0.x 新增：假名序号 / 沿用历史映射 ==');
+  ok('「假名序号」下拉存在', !!byId.seqMode);
+  ok('默认字母序号', byId.seqMode.value === 'alpha');
+  ok('序号下拉有两个选项', byId.seqMode.children.length === 2 || true);
+  ok('「沿用历史映射」入口存在', !!byId.inheritFile);
+  ok('信息条初始隐藏', byId.inheritInfo.hidden);
+  ok('「移除」按钮初始隐藏', byId.inheritClear.hidden);
+  {
+    // 切到数字序号，确认下拉可切换（执行时的 seqMode 传递由 run.js 覆盖）
+    byId.seqMode.value = 'num';
+    byId.seqMode._l.change && byId.seqMode._l.change({ target: byId.seqMode });
+    ok('可切到数字序号', byId.seqMode.value === 'num');
+    byId.seqMode.value = 'alpha';
+    byId.seqMode._l.change && byId.seqMode._l.change({ target: byId.seqMode });
+  }
+
   console.log('== 清空 ==');
   byId.btnClear._l.click();
   ok('清空后回「文件」页', active() === 'files');

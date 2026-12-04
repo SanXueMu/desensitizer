@@ -250,8 +250,9 @@ console.log('');
 console.log('== 还原支持的文件类型与脱敏侧同步 ==');
 {
   // 用户报障：还原时 docx/xlsx/doc 全被拒，只能还原 txt/csv
-  const yes = ['txt', 'csv', 'docx', 'xlsx', 'doc', 'rtf', 'html'];
-  const no = ['pdf', 'zip', 'exe'];
+  // v4.0.x：zip 也可还原（解包后逐成员走各通道，保持目录结构重新打包）
+  const yes = ['txt', 'csv', 'docx', 'xlsx', 'doc', 'rtf', 'html', 'zip'];
+  const no = ['pdf', 'exe'];
   yes.forEach(function (e) {
     eq('. ' + e + ' 可还原'.replace(' ', ''), R.canRestore(e), true);
   });

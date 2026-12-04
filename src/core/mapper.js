@@ -48,6 +48,32 @@
     return s;
   }
 
+  /** alphaSeq 的逆运算：'A'→1, 'AB'→28；非字母返回 0 */
+  function alphaNum(s) {
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 65 || c > 90) return 0;
+      n = n * 26 + (c - 64);
+    }
+    return n;
+  }
+
+  /**
+   * 从假名里解出序号：「单位AB」→28、「单位7」→7、「客户A」→1。
+   * 类型前缀（客户/单位/省份/地市/地名）之后的部分是序号；解不出返回 0。
+   */
+  function seqOf(typeName, masked) {
+    const s = String(masked == null ? '' : masked);
+    const PREFIX = { '姓名': '客户', '客户名称': '单位', '省份': '省份', '地市': '地市', '地名': '地名' };
+    const p = PREFIX[typeName];
+    if (!p || s.indexOf(p) !== 0) return 0;
+    const tail = s.slice(p.length);
+    if (/^\d+$/.test(tail)) return parseInt(tail, 10);
+    const a = alphaNum(tail);
+    return a > 0 ? a : 0;
+  }
+
   // ------------------------------------------------------------------
   // 同步 SHA-256（hash 模式用，避开 WebCrypto 的异步 API）
   // ------------------------------------------------------------------
@@ -142,6 +168,9 @@
       this.nameMode = opts.nameMode || 'fake';
       this.geoMode = opts.geoMode || 'fake';
       this.salt = opts.salt || '';
+      // v4.0.x：一致性假名的序号格式。'alpha' = 客户A/客户B（默认，与历史版本一致）；
+      // 'num' = 客户1/客户2。四类假名（姓名/单位/省份/地市/地名）统一生效。
+      this.seqMode = opts.seqMode === 'num' ? 'num' : 'alpha';
 
       /** key(type\0original) -> record */
       this.records = new Map();
@@ -167,6 +196,69 @@
       if (o.city !== undefined) this.geoCity = !!o.city;
       if (o.province !== undefined) this.geoProvince = !!o.province;
       return this;
+    }
+
+    /**
+     * v4.0.x：沿用历史映射表（用户决策 5a/5b/5c/5d）。
+     *
+     * 5a 已有值复用：历史表里的「原文→假名」直接写入 records，本批同一原文命中时 get()
+     *    走 rec 分支返回历史假名，不重新分配。
+     * 5b 新值接续：历史假名里的最大序号作为起点（单位A/单位B 之后新值是单位C，不撞号）。
+     * 5c 全量导出：records 里既有历史也有新增，toCSV() 自然输出全量，一张表还原所有批次。
+     * 5d 界面提示：返回 imported 数，UI 显示「已沿用历史映射 N 条」。
+     *
+     * 只导入一致性假名类（姓名/客户名称/省份/地市/地名）：身份证/手机号等是确定性掩码，
+     * 同一原文永远得到同一结果，无需导入；密钥类原文不可逆，导了也没用。
+     *
+     * @param {Array<{type:string, original:string, masked:string}>} entries parseMappingCSV().entries
+     * @param {{nameMode?:string, geoMode?:string, seqMode?:string}} [meta] 映射表记录的模式
+     * @returns {{imported:number, reused:number, maxSeq:Object, error?:string, conflicts?:string[]}}
+     */
+    importMappings(entries, meta) {
+      const self = this;
+      const IMPORTABLE = { '姓名': 1, '客户名称': 1, '省份': 1, '地市': 1, '地名': 1 };
+      const out = { imported: 0, reused: 0, maxSeq: Object.create(null), conflicts: [] };
+
+      // 1) 模式校验：历史表记录的模式必须与当前一致（老表无 meta 则跳过校验）
+      if (meta && (meta.nameMode || meta.geoMode || meta.seqMode)) {
+        const cur = { nameMode: this.nameMode, geoMode: this.geoMode, seqMode: this.seqMode };
+        const hist = {};
+        if (meta.nameMode) hist.nameMode = meta.nameMode;
+        if (meta.geoMode) hist.geoMode = meta.geoMode;
+        if (meta.seqMode) hist.seqMode = meta.seqMode;
+        const diff = Object.keys(hist).filter(function (k) { return hist[k] !== cur[k]; });
+        if (diff.length) {
+          out.error = '映射表模式与当前不一致：' + diff.map(function (k) {
+            return ({ nameMode: '姓名', geoMode: '归属地', seqMode: '序号' })[k] + '（历史=' + hist[k] + '，当前=' + cur[k] + '）';
+          }).join('、') + '。请先切换为相同模式再沿用。';
+          return out;
+        }
+      }
+
+      // 2) 写入 records，同时统计各类型已用的最大序号
+      entries.forEach(function (e) {
+        if (!e || !IMPORTABLE[e.type]) return;
+        const orig = String(e.original || '').trim();
+        const mk = String(e.masked || '').trim();
+        if (!orig || !mk) return;
+        const k = Mapper.key(e.type, orig);
+        if (self.records.has(k)) { out.reused++; return; }
+        const n = seqOf(e.type, mk);
+        if (n && n > (out.maxSeq[e.type] || 0)) out.maxSeq[e.type] = n;
+        self.records.set(k, {
+          type: e.type, original: orig, masked: mk, count: 0,
+          rule: TYPE_RULE[e.type] || '', cat: TYPE_CAT[e.type] || 0,
+          level: TYPE_LEVEL[e.type] || '', files: [], hits: [],
+          actualOriginal: orig, note: '沿用历史映射', fromImport: true,
+        });
+        out.imported++;
+      });
+
+      // 3) 序号接续：this.seq[type] 从历史最大值起步
+      Object.keys(out.maxSeq).forEach(function (t) {
+        if (out.maxSeq[t] > (self.seq[t] || 0)) self.seq[t] = out.maxSeq[t];
+      });
+      return out;
     }
 
     static key(type, original) { return type + SEP + original; }
@@ -431,7 +523,11 @@
     }
 
     /** 取（或创建）某原文在某类型下的脱敏值 */
-    get(typeName, original) {
+    get(typeName, original, opts) {
+      // v4.0.x：opts.via 标记识别来源（如 'account' = 对公账户锚点识别）。
+      // 类型仍归「银行卡号」、掩码方式相同，但映射表的"脱敏规则"列据此区分来源，
+      // 审计时能看出这条是账号而非卡号。
+      const via = opts && opts.via ? opts.via : '';
       // v4.0：文本里的这一段如果是用户指定的"真实脱敏目标"，
       // 改用它对应的识别值去查记录，保证假名与整份文件一致、映射表只有一条。
       const srcOf = this.overrideTargets.get(Mapper.key(typeName, original));
@@ -493,7 +589,7 @@
         original: original,
         masked: masked,
         count: 0,                      // 由 _hit/_touch 递增，保证 hits 与 count 同步
-        rule: TYPE_RULE[typeName] || '',
+        rule: (TYPE_RULE[typeName] || '') + (via === 'account' ? '（账号·锚点识别）' : ''),
         cat: TYPE_CAT[typeName] || 0,
         level: TYPE_LEVEL[typeName] || '',
         files: this.currentFile ? [this.currentFile] : [],
@@ -687,22 +783,26 @@
         case '姓名':
           if (this.nameMode === 'hash') return sha256Hex(this.salt + original).slice(0, 12);
           if (this.nameMode === 'mask') return original.charAt(0) + '*'.repeat(Math.max(original.length - 1, 1));
-          return '客户' + alphaSeq(this._next('姓名'));
+          return '客户' + this._seq('姓名');
 
         case '地址':
           return this.maskGeo(Mapper.keepCity(original));
 
         case '客户名称':
-          return '单位' + alphaSeq(this._next('客户名称'));
+          return '单位' + this._seq('客户名称');
 
         case '省份':
           if (this.geoMode === 'region') return REGION_OF.get(original) || '其他地区';
           if (this.geoMode === 'mask') return original.charAt(0) + '*'.repeat(Math.max(original.length - 1, 1));
-          return '省份' + alphaSeq(this._next('省份'));
+          return '省份' + this._seq('省份');
 
         case '地市':
           if (this.geoMode === 'mask') return original.charAt(0) + '*'.repeat(Math.max(original.length - 1, 1));
-          return '地市' + alphaSeq(this._next('地市'));
+          return '地市' + this._seq('地市');
+
+        case '地名':
+          // v4.0.x：乡镇/街道级地名（如「苏稽镇」的「苏稽」），一致性假名
+          return '地名' + this._seq('地名');
 
         default:
           return '***';
@@ -712,6 +812,12 @@
     _next(typeName) {
       this.seq[typeName] = (this.seq[typeName] || 0) + 1;
       return this.seq[typeName];
+    }
+
+    /** v4.0.x：按 seqMode 生成序号串。'alpha' → A/B/…AA；'num' → 1/2/3 */
+    _seq(typeName) {
+      const n = this._next(typeName);
+      return this.seqMode === 'num' ? String(n) : alphaSeq(n);
     }
 
     /**
@@ -845,6 +951,11 @@
           });
         }
       });
+      // v4.0.x：映射表自带脱敏模式。沿用历史映射时必须校验模式一致（importMappings），
+      // 没有这一行就无从校验——同一原文会得到不同假名，还原必错。
+      rows.push([]);
+      rows.push(['处理参数', '姓名=' + this.nameMode + '；归属地=' + this.geoMode +
+        '；序号=' + (this.seqMode === 'num' ? '数字' : '字母'), '', '', '', '', '', '', '']);
       return rows.map(toCSVLine).join('\r\n') + '\r\n';
     }
 
@@ -864,9 +975,10 @@
       rows.push(['总体结论', verdictLabel(self.verdict()), '', '', '', self.verdict(), '']);
       rows.push(['命中总处数', String(self.totalHits()), '', '', '', '', '']);
       rows.push(['映射条目数', String(self.records.size), '', '', '', '', '']);
-      if (meta.encoding) {
-        rows.push(['处理参数', '编码=' + meta.encoding +
-          '；姓名=' + (meta.nameMode || '') + '；归属地=' + (meta.geoMode || ''), '', '', '', '', '']);
+      if (meta.encoding || meta.seqMode) {
+        rows.push(['处理参数', '编码=' + (meta.encoding || '') +
+          '；姓名=' + (meta.nameMode || '') + '；归属地=' + (meta.geoMode || '') +
+          '；序号=' + (meta.seqMode === 'num' ? '数字' : '字母'), '', '', '', '', '']);
       }
       if (meta.files != null) rows.push(['处理文件数', String(meta.files), '', '', '', '', '']);
       if (meta.time) rows.push(['生成时间', meta.time, '', '', '', '', '']);

@@ -683,6 +683,20 @@ table.cfg tr.off td.ht { color: var(--text-3); opacity: .62; }
   color: var(--warn);
 }
 
+/* 沿用历史映射（v4.0.x）：导入上一批映射表，同原文同假名 */
+.inherit-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.inherit-row .mini { display: inline-block; }
+.inherit-info { line-height: 1.6; }
+.inherit-info.ok { color: var(--ok); }
+.inherit-info.bad { color: var(--err); }
+
 /* ================= 还原：口令解锁 ================= */
 .seal-unlock {
   margin-top: 11px;

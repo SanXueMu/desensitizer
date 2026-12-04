@@ -342,7 +342,7 @@
       // 否则用户勾选的列规则会整体右移一列（勾 D 列实际脱 C 列，最后一列被漏掉）。
       // auto 模式的 rules 键由 locateHeaderRow 用同一 colIndex 生成，保持 1 基自洽。
       const ruleKey = plan ? it.col - 1 : it.col;
-      const t = rules[ruleKey];
+      const t = Array.isArray(rules[ruleKey]) ? '通用规则' : rules[ruleKey];
       const isBlank = t === undefined || t === null;
 
       if (isBlank && !auto) continue;              // 配置模式：用户没勾选这一列，原样保留

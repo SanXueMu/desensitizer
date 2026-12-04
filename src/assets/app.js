@@ -40,9 +40,10 @@
     drop: $('drop'), picker: $('picker'), dirpicker: $('dirpicker'),
     btnDir: $('btnDir'), btnSample: $('btnSample'),
     nameMode: $('nameMode'), saltField: $('saltField'), salt: $('salt'),
-    geoMode: $('geoMode'), encoding: $('encoding'),
+    geoMode: $('geoMode'), encoding: $('encoding'), seqMode: $('seqMode'),
     sealSecret: $('sealSecret'), sealPass: $('sealPass'),
     sealPassField: $('sealPassField'), sealWarn: $('sealWarn'),
+    inheritFile: $('inheritFile'), inheritInfo: $('inheritInfo'), inheritClear: $('inheritClear'),
     btnRun: $('btnRun'), btnClear: $('btnClear'),
     subtabs: $('subtabs'),
     subCntFiles: $('subCntFiles'), subCntFields: $('subCntFields'), subCntResult: $('subCntResult'),
@@ -72,6 +73,8 @@
     mapper: null,
     skippedOwn: 0,
     phase: 'pick',      // pick | confirm | run
+    // v4.0.x：沿用历史映射。inherit = { name, entries, meta }，执行时注入 mapper
+    inherit: null,
   };
 
   const VERDICT_UI = {
@@ -931,7 +934,10 @@
 
   el.nameMode.addEventListener('change', function () {
     el.saltField.hidden = el.nameMode.value !== 'hash';
+    recheckInheritMode();
   });
+  el.geoMode.addEventListener('change', recheckInheritMode);
+  if (el.seqMode) el.seqMode.addEventListener('change', recheckInheritMode);
   el.sealSecret.addEventListener('change', function () {
     const on = el.sealSecret.checked;
     el.sealPassField.hidden = !on;
@@ -939,6 +945,57 @@
     if (on) el.sealPass.focus();
     updateCfgMeta();
   });
+  // v4.0.x：沿用历史映射。读取 CSV → 暂存到 state.inherit，执行时 importMappings。
+  // 模式校验在导入时就做一次（提前报错，不用等到点"开始脱敏"），执行时再做一次兜底。
+  el.inheritFile.addEventListener('change', async function () {
+    const f = el.inheritFile.files && el.inheritFile.files[0];
+    el.inheritFile.value = '';
+    if (!f) return;
+    let text;
+    try { text = await f.text(); }
+    catch (e) { showInherit('bad', '读取失败：' + f.name); return; }
+    const parsed = DZ.parseMappingCSV(text);
+    const IMPORTABLE = { '姓名': 1, '客户名称': 1, '省份': 1, '地市': 1, '地名': 1 };
+    const usable = parsed.entries.filter(function (e) { return IMPORTABLE[e.type] && e.original && e.masked; });
+    if (!usable.length) {
+      showInherit('bad', '「' + f.name + '」里没有可沿用的假名条目（需要 姓名/客户名称/省份/地市/地名 列）');
+      return;
+    }
+    // 提前校验模式：用当前选项构造一个临时 mapper 试导入
+    const probe = new DZ.Mapper({
+      nameMode: el.nameMode.value, geoMode: el.geoMode.value,
+      seqMode: el.seqMode ? el.seqMode.value : 'alpha', salt: el.salt.value,
+    });
+    const trial = probe.importMappings(usable, parsed.meta);
+    if (trial.error) { showInherit('bad', trial.error); return; }
+    state.inherit = { name: f.name, entries: usable, meta: parsed.meta };
+    showInherit('ok', '已载入「' + f.name + '」：可沿用 ' + usable.length + ' 条假名' +
+      (parsed.meta && parsed.meta.nameMode ? '' : '（老版映射表，无模式记录，未校验模式一致性）'));
+    el.inheritClear.hidden = false;
+    updateCfgMeta();
+  });
+  el.inheritClear.addEventListener('click', function () {
+    state.inherit = null;
+    showInherit('', '');
+    el.inheritClear.hidden = true;
+    updateCfgMeta();
+  });
+  function showInherit(cls, msg) {
+    el.inheritInfo.className = 'inherit-info' + (cls ? ' ' + cls : '');
+    el.inheritInfo.textContent = msg;
+    el.inheritInfo.hidden = !msg;
+  }
+  /** 已载入历史映射时，模式下拉一改就即时提示不一致（不必等到点"开始脱敏"报错） */
+  function recheckInheritMode() {
+    if (!state.inherit) return;
+    const probe = new DZ.Mapper({
+      nameMode: el.nameMode.value, geoMode: el.geoMode.value,
+      seqMode: el.seqMode ? el.seqMode.value : 'alpha', salt: el.salt.value,
+    });
+    const trial = probe.importMappings(state.inherit.entries, state.inherit.meta);
+    if (trial.error) showInherit('bad', trial.error);
+    else showInherit('ok', '已载入「' + state.inherit.name + '」：可沿用 ' + state.inherit.entries.length + ' 条假名');
+  }
   el.btnClear.addEventListener('click', clearAll);
   el.btnRun.addEventListener('click', analyze);
   el.btnApply.addEventListener('click', applyRun);
@@ -968,7 +1025,7 @@
       f = new File([f.slice(0, TEXT_PROBE_BYTES)], f.name, { type: f.type });
       it.sampled = true;
     }
-    return DZ.analyzeFile(f, { encoding: el.encoding.value });
+    return DZ.analyzeFile(f, { encoding: el.encoding.value, inherit: state.inherit || undefined });
   }
 
   async function analyze() {
@@ -1858,6 +1915,20 @@
         return;
       }
     }
+    // v4.0.x：沿用历史映射的模式校验前置，不一致直接拦下，不让用户白跑一轮
+    if (state.inherit) {
+      const probe = new DZ.Mapper({
+        nameMode: el.nameMode.value, geoMode: el.geoMode.value,
+        seqMode: el.seqMode ? el.seqMode.value : 'alpha', salt: el.salt.value,
+      });
+      const trial = probe.importMappings(state.inherit.entries, state.inherit.meta);
+      if (trial.error) {
+        showNotice(trial.error, 'bad');
+        showSub('fields');
+        recheckInheritMode();
+        return;
+      }
+    }
     state.sealOn = sealOn;
     state.sealPass = sealPass;
     state.sealedCount = 0;
@@ -1880,9 +1951,17 @@
     const mapper = new DZ.Mapper({
       nameMode: el.nameMode.value,
       geoMode: el.geoMode.value,
+      seqMode: el.seqMode ? el.seqMode.value : 'alpha',
       salt: el.salt.value,
       sealSecret: state.sealOn,
     });
+    // v4.0.x：沿用历史映射（执行时兜底校验模式；app.js 导入时已校验过一次，
+    // 这里防用户导入后又改了模式下拉）
+    if (state.inherit) {
+      const imp = mapper.importMappings(state.inherit.entries, state.inherit.meta);
+      if (imp.error) throw new Error(imp.error);
+      state.inheritApplied = imp.imported;
+    }
     // v3.8 值级选择：把用户在确认页勾掉的具体值注入 mapper，
     // get() 遇到它们会原样返回，配合 text.js 的占位保护，保证"勾掉就是真不脱"。
     // v4.0：同时注入手工改写（v.override）——用户指定只脱敏其中某一段。
@@ -2194,6 +2273,7 @@
 
     const params = '姓名 ' + el.nameMode.selectedOptions[0].textContent +
       ' · 省份/地市 ' + el.geoMode.selectedOptions[0].textContent +
+      ' · 序号 ' + (el.seqMode ? el.seqMode.selectedOptions[0].textContent : '字母') +
       ' · 编码 ' + el.encoding.value.toUpperCase() +
       (state.sealOn ? ' · 密钥已口令封存（' + state.sealedCount + ' 条）' : '');
 
@@ -2460,6 +2540,7 @@
       encoding: el.encoding.value,
       nameMode: el.nameMode.value,
       geoMode: el.geoMode.value,
+      seqMode: el.seqMode ? el.seqMode.value : 'alpha',
       files: s,
       time: nowText(),
     });
@@ -2485,6 +2566,7 @@
       exportedAt: nowText(),
       nameMode: el.nameMode.value,
       geoMode: el.geoMode.value,
+      seqMode: el.seqMode ? el.seqMode.value : 'alpha',
       files: files.map(function (it) {
         return {
           file: it.label,
@@ -2574,6 +2656,7 @@
     quickMapper = new DZ.Mapper({
       nameMode: el.nameMode.value,
       geoMode: el.geoMode.value,
+      seqMode: el.seqMode ? el.seqMode.value : 'alpha',
       salt: el.salt.value,
     });
     quickMapper.setFile('（预览文本）');

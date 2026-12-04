@@ -29,6 +29,7 @@
 
     report: $('restoreReport'), reportHint: $('reportHint'),
     stats: $('restoreStats'), detail: $('restoreDetail'), warn: $('restoreWarn'),
+    btnPackAll: $('btnPackAll'),
   };
 
   const state = {
@@ -39,6 +40,7 @@
     unlocked: false,      // 是否已成功解密
     files: [],
     busy: false,
+    lastResults: null,    // v4.0.x：最近一次还原结果，「全部打包下载」用
   };
 
   // v4.0：还原支持的文件类型与脱敏侧同步。
@@ -676,11 +678,53 @@
    *
    * @returns {{name,outName,blob,hits,contextual,encoding,coverage}|{name,error}}
    */
+  /**
+   * v4.0.x：压缩包成员还原回调（core.restoreZip 用）。
+   * - 嵌套 zip：递归还原后再打回去（outName 不变）
+   * - 可还原格式：走 restoreOneFile 同一套通道，旧格式产物是 docx 时扩展名跟着改
+   * - 其余（图片/PDF/未知）：返回 null，由 core 原样带过
+   */
+  async function restoreZipMember(name, data, depth) {
+    const ext = extOf2(name);
+    if (ext === 'zip') {
+      // 嵌套：depth 透传，core 按总层数限流（不能传 0，否则每层都从头算，限形同虚设）
+      const inner = await DZ.restoreZip(data, restoreZipMember, (depth || 0) + 1);
+      return { bytes: inner.bytes, hits: inner.hits, outName: name };
+    }
+    if (!acceptedFile(name)) return null;
+    const r = await restoreOneFile({ name: name, file: new Blob([data]), coverage: 0 });
+    const dot = name.lastIndexOf('.');
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const newExt = r.encoding === 'docx' && ext !== 'docx' ? 'docx' : ext;
+    return {
+      bytes: new Uint8Array(await r.blob.arrayBuffer()),
+      hits: r.hits || 0,
+      outName: stem + '_已还原.' + newExt,
+    };
+  }
+
   async function restoreOneFile(it) {
     const ext = extOf2(it.name);
     const restorer = state.restorer;
     const buf = new Uint8Array(await it.file.arrayBuffer());
     const outBase = baseName(it.name);
+
+    // ---- 0. zip：解包 → 逐成员还原（保持目录结构）→ 重新打包 ----
+    if (ext === 'zip') {
+      const r = await DZ.restoreZip(buf, restoreZipMember, 0);
+      return {
+        name: it.name,
+        outName: outBase + '_已还原.zip',
+        blob: new Blob([r.bytes], { type: 'application/zip' }),
+        hits: r.hits,
+        contextual: 0,
+        encoding: 'zip',
+        coverage: it.coverage,
+        note: r.hits ? '' : '压缩包里没找到映射表中的脱敏值',
+        members: r.members,
+        skippedMembers: r.skipped,
+      };
+    }
 
     // ---- 1. docx：真容器，原位改文字 ----
     if (ext === 'docx') {
@@ -848,7 +892,8 @@
       } else {
         m.textContent = '还原 ' + r.hits + ' 处' +
           (r.contextual ? '（其中 ' + r.contextual + ' 处按上下文判断）' : '') +
-          ' · 编码 ' + r.encoding;
+          ' · 编码 ' + r.encoding +
+          (r.members != null ? ' · 压缩包 ' + r.members + ' 个成员' + (r.skippedMembers ? '（' + r.skippedMembers + ' 个未处理：图片/PDF/不支持格式）' : '') : '');
       }
       left.appendChild(t);
       left.appendChild(m);
@@ -902,8 +947,39 @@
       el.warn.hidden = true;
     }
 
+    // v4.0.x：多个结果 → 提供「全部打包下载」
+    state.lastResults = okList;
+    if (el.btnPackAll) el.btnPackAll.hidden = okList.length < 2;
+
     el.report.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+
+  // v4.0.x：全部打包下载。按原文件名（outName）打成一个 zip。
+  if (el.btnPackAll) el.btnPackAll.addEventListener('click', async function () {
+    const list = state.lastResults || [];
+    if (!list.length || state.busy) return;
+    state.busy = true;
+    const old = el.btnPackAll.textContent;
+    el.btnPackAll.textContent = '打包中…';
+    try {
+      const entries = [];
+      const seen = Object.create(null);
+      for (const r of list) {
+        let nm = r.outName || (r.name + '_已还原');
+        // 同名冲突：加序号
+        if (seen[nm]) { seen[nm] += 1; const d = nm.lastIndexOf('.'); nm = (d > 0 ? nm.slice(0, d) : nm) + '(' + seen[nm] + ')' + (d > 0 ? nm.slice(d) : ''); }
+        else seen[nm] = 1;
+        entries.push({ name: nm, data: new Uint8Array(await r.blob.arrayBuffer()) });
+      }
+      const bytes = await DZ.createZip(entries);
+      saveBlob(new Blob([bytes], { type: 'application/zip' }), '还原结果_' + new Date().toISOString().slice(0, 10) + '.zip');
+    } catch (e) {
+      notice('打包失败：' + (e && e.message ? e.message : e), 'bad');
+    } finally {
+      el.btnPackAll.textContent = old;
+      state.busy = false;
+    }
+  });
 
   function addStat(label, value) {
     const d = document.createElement('div');

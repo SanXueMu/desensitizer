@@ -102,6 +102,13 @@
           </select>
         </label>
         <label class="field">
+          <span>假名序号</span>
+          <select id="seqMode">
+            <option value="alpha">字母（客户A/B、单位A/B）</option>
+            <option value="num">数字（客户1/2、单位1/2）</option>
+          </select>
+        </label>
+        <label class="field">
           <span>文本编码</span>
           <select id="encoding">
             <option value="utf-8">UTF-8</option>
@@ -120,6 +127,12 @@
         </label>
       </div>
       <p class="seal-warn" id="sealWarn" hidden>口令不写进任何文件；忘记口令 = 这批密码永久无法还原。</p>
+      <div class="inherit-row" id="inheritRow">
+        <label class="mini" for="inheritFile" title="导入上一批导出的「脱敏对应关系表」CSV：同一原文沿用同一假名，新值接续序号，本批导出的映射表包含全部批次">沿用历史映射…</label>
+        <input type="file" id="inheritFile" accept=".csv,text/csv" hidden>
+        <span class="inherit-info" id="inheritInfo" hidden></span>
+        <button class="mini" id="inheritClear" type="button" hidden>移除</button>
+      </div>
       <div class="opts-actions">
         <button id="btnRun" class="btn primary" disabled>识别字段</button>
         <button id="btnClear" class="btn ghost" disabled>清空</button>
@@ -288,7 +301,7 @@
           <div class="rs-title">选择待还原文件</div>
           <div class="drop drop-sm" id="fileDrop" tabindex="0" role="button">
             <div class="drop-title">拖入文件，或 <span class="lnk">点击选择</span></div>
-            <div class="drop-sub">Excel / Word 请先另存为 CSV 或 TXT 再还原</div>
+            <div class="drop-sub">支持 docx / xlsx / doc / wps / rtf / html / txt / csv，以及 zip 压缩包（自动展开、保持目录结构）</div>
             <input type="file" id="filePicker" multiple hidden>
           </div>
         </div>
@@ -307,6 +320,7 @@
       <div class="panel-hd">
         <h2>还原报告</h2>
         <span class="panel-hint" id="reportHint"></span>
+        <button class="mini" id="btnPackAll" type="button" hidden title="把所有还原结果按原文件名打成一个 zip 下载">全部打包下载</button>
       </div>
       <div class="stats" id="restoreStats"></div>
       <div class="rs-list" id="restoreDetail"></div>
@@ -320,6 +334,7 @@
 </div>
 
 <script src="core/rules.js"></script>
+<script src="core/geo-dict.js"></script>
 <script src="core/mapper.js"></script>
 <script src="core/text.js"></script>
 <script src="core/table.js"></script>

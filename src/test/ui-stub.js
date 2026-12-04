@@ -128,6 +128,15 @@ const body = mkEl('body', '');
 for (const id of ids) {
   const tag = (new RegExp('<(\\w+)[^>]*\\sid="' + id + '"')).exec(html)?.[1] || 'div';
   const e = mkEl(tag, id);
+  // v4.0.x：按 index.html 的 hidden 属性初始化——桩原来默认 false，
+  // 导致「初始应隐藏」的元素在桩里一律可见，新加的断言会假失败。
+  if (new RegExp('<(\\w+)[^>]*\\sid="' + id + '"[^>]*\\shidden(?:[\\s=>])').test(html)) e.hidden = true;
+  // v4.0.x：<select> 的默认值取第一个 <option> 的 value（真实浏览器行为），桩原来恒为空串
+  if (tag === 'select') {
+    const blk = new RegExp('<select[^>]*\\sid="' + id + '"[\\s\\S]*?</select>').exec(html);
+    const first = blk && /<option value="([^"]*)"/.exec(blk[0]);
+    if (first) e.value = first[1];
+  }
   byId[id] = e;
   body.appendChild(e);
 }
@@ -204,12 +213,16 @@ const CTX = {
 vm.createContext(CTX);
 // 沙箱里的 globalThis 就是沙箱全局对象；app.js 用 window.DZ，core 用 root.DZ（root=globalThis），二者必须同一对象
 vm.runInContext('var DZ = window.DZ;', CTX);
-for (const f of ['rules', 'mapper', 'text', 'table', 'zip', 'xlsx', 'docx', 'doc', 'sniff', 'pdf', 'pdf-redact', 'pdf-mask', 'pdf-cover', 'profile', 'pipeline', 'restore', 'secretbox']) {
+for (const f of ['rules', 'geo-dict', 'mapper', 'text', 'table', 'zip', 'xlsx', 'docx', 'doc', 'sniff', 'pdf', 'pdf-redact', 'pdf-mask', 'pdf-cover', 'profile', 'pipeline', 'restore', 'secretbox']) {
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'core', f + '.js'), 'utf8'), CTX, { filename: 'core/' + f + '.js' });
 }
 vm.runInContext('window.DZ = DZ;', CTX);
 const code = fs.readFileSync(path.join(ROOT, 'assets/app.js'), 'utf8');
 vm.runInContext(code, CTX, { filename: 'assets/app.js' });
+// v4.0.x：还原面板也加载进来（restore-zip-ui 探针需要；app.js 探针不受影响——两者解耦）
+if (fs.existsSync(path.join(ROOT, 'assets/restore-ui.js'))) {
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'assets/restore-ui.js'), 'utf8'), CTX, { filename: 'assets/restore-ui.js' });
+}
 
 // 事件委托：子标签的 click 监听在父元素 subtabs 上，桩不支持冒泡，直接调父监听器
 function clickSub(name) { const b = subtabs.children.find(x => x.dataset.sub === name); subtabs._l.click({ target: b }); }

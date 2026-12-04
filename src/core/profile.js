@@ -379,6 +379,12 @@
    */
   function profileText(text, opts) {
     const m = new Mapper({ nameMode: 'fake', geoMode: 'fake' });
+    // v4.0.x：沿用历史映射时，预扫描也要带着历史假名——否则确认页显示「单位A」、
+    // 执行时却因历史表里已有单位A 而变成「单位B」，用户按确认页改位置就指错了。
+    if (opts && opts.inherit && opts.inherit.entries) {
+      // 预扫描只借历史假名做展示，不校验模式（模式校验在 app.js 导入时和执行时各做一次）
+      m.importMappings(opts.inherit.entries, null);
+    }
     // v4.0：预扫描也要带位置，否则 hits 的 label 为空，
     // 确认页只能退化成「第 1 处」「第 2 处」——用户要的是「第 12 行」「第 3 页」「第 5 段」。
     //
@@ -667,12 +673,26 @@
    */
   function compileSheet(fields, headerRow) {
     const columnRules = Object.create(null);
+    // v4.0.x：同一列（docx/doc/rtf/html/pdf 的单列 col=-1）可能勾选多种类型。
+    // 原来"后写字段覆盖先写"只保留最后一个，planUsesType 据此决定省市开关，
+    // 一旦最后一个恰好不是省市/地址，地址脱敏就退化成原文（实测 baseline 331→330）。
+    // 现在：同一列多个启用类型 → 存为数组；表格（每列一种类型）仍是字符串，行为不变。
+    const multi = Object.create(null);
     let generic = false;
     fields.forEach(function (f) {
       if (f.removed) return;
-      if (!f.enabled || f.type === NO_MASK) { columnRules[f.col] = null; return; }
+      if (!f.enabled || f.type === NO_MASK) {
+        if (columnRules[f.col] === undefined) columnRules[f.col] = null;
+        return;
+      }
       if (f.type === GENERIC) { generic = true; columnRules[f.col] = GENERIC; return; }
-      columnRules[f.col] = f.type;
+      if (columnRules[f.col] === undefined || columnRules[f.col] === null) {
+        columnRules[f.col] = f.type;
+      } else if (columnRules[f.col] !== f.type) {
+        const arr = multi[f.col] || (multi[f.col] = Array.isArray(columnRules[f.col]) ? columnRules[f.col].slice() : [columnRules[f.col]]);
+        if (arr.indexOf(f.type) < 0) arr.push(f.type);
+        columnRules[f.col] = arr;
+      }
     });
     return { headerRow: headerRow, columnRules: columnRules, generic: generic };
   }

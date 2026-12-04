@@ -38,13 +38,31 @@ const PLIST_KEYS = {
 };
 
 function sh(cmd, opts = {}) {
-  return execSync(cmd, { stdio: 'inherit', ...opts });
+  return execSync(cmd, { stdio: 'inherit', env: buildEnv(), ...opts });
+}
+
+/**
+ * 构建环境：Rust 工具链装在项目内 .tools/rust（~/.cargo 被沙箱拒写），
+ * 不能指望调用者事先 export —— execSync 起的是 /bin/sh，父进程的 export 未必可靠继承。
+ * 这里显式探测并注入，保证 `node shell/build-macos.js` 在任何 shell 下都能跑。
+ */
+function buildEnv() {
+  const root = path.join(__dirname, '..');
+  const cargoHome = path.join(root, '.tools/rust/cargo');
+  const rustupHome = path.join(root, '.tools/rust/rustup');
+  const env = Object.assign({}, process.env);
+  if (fs.existsSync(path.join(cargoHome, 'bin/cargo'))) {
+    env.CARGO_HOME = env.CARGO_HOME || cargoHome;
+    env.RUSTUP_HOME = env.RUSTUP_HOME || rustupHome;
+    env.PATH = path.join(cargoHome, 'bin') + ':' + (env.PATH || '');
+  }
+  return env;
 }
 
 function plistGet(app, key) {
   try {
     return execSync(`/usr/libexec/PlistBuddy -c "Print :${key}" "${app}/Contents/Info.plist"`, {
-      encoding: 'utf8',
+      encoding: 'utf8', env: buildEnv(),
     }).trim();
   } catch {
     return null;
@@ -52,9 +70,10 @@ function plistGet(app, key) {
 }
 
 function plistSet(app, key, value) {
-  execSync(`/usr/libexec/PlistBuddy -c "Delete :${key}" "${app}/Contents/Info.plist" 2>/dev/null || true`);
+  execSync(`/usr/libexec/PlistBuddy -c "Delete :${key}" "${app}/Contents/Info.plist" 2>/dev/null || true`, { env: buildEnv() });
   execSync(
-    `/usr/libexec/PlistBuddy -c "Add :${key} string ${JSON.stringify(value)}" "${app}/Contents/Info.plist"`
+    `/usr/libexec/PlistBuddy -c "Add :${key} string ${JSON.stringify(value)}" "${app}/Contents/Info.plist"`,
+    { env: buildEnv() }
   );
 }
 

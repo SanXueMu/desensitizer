@@ -296,7 +296,7 @@
       for (let i = 0; i < row.length; i++) {
         const cell = row[i];
         if (cell == null || String(cell).trim() === '') continue;
-        const rule = rules[i];
+        const rule = Array.isArray(rules[i]) ? GENERIC : rules[i];
 
         if (rule === undefined || rule === null) {
           if (auto) row[i] = processText(cell, mapper);         // 自动模式：未识别列按通用正则兜底

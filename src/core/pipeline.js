@@ -533,6 +533,8 @@
         };
       }
       if (!scanOpts && body) scanOpts = { segments: wordSegments(body) };
+      // v4.0.x：沿用历史映射 → 预扫描也带历史假名，保证确认页与执行的假名一致
+      if (ctx && ctx.inherit) scanOpts = Object.assign({}, scanOpts, { inherit: ctx.inherit });
       const p = profileMod.profileText(body, scanOpts);
       // PDF：版式层给出的"标题姓名"候选并入姓名字段（低置信度、默认不勾选，由用户确认）
       if (titleNames && titleNames.length) attachTitleNames(p, titleNames);
@@ -585,7 +587,7 @@
     const text = real.bytes && real.format === 'text'
       ? sniffMod.decodeWith(real.bytes, encoding).text
       : await readAllText(file, encoding);
-    const p = profileMod.profileText(text);
+    const p = profileMod.profileText(text, ctx && ctx.inherit ? { inherit: ctx.inherit } : undefined);
     return {
       kind: 'text',
       sheets: [{
@@ -624,7 +626,9 @@
       if (!s || !s.columnRules) continue;
       for (const c in s.columnRules) {
         const v = s.columnRules[c];
-        if (v === type || v === '通用规则') return true;
+        // v4.0.x：单列多类型时 compileSheet 存的是数组（docx 等文本类文件）
+        if (Array.isArray(v) ? (v.indexOf(type) >= 0 || v.indexOf('通用规则') >= 0)
+          : (v === type || v === '通用规则')) return true;
       }
     }
     return false;
